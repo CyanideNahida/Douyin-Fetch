@@ -19,6 +19,7 @@ import queue
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -35,8 +36,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import dy_downloader as dy
+from history_db import HistoryDB
 
-VERSION = "1.0.3"
+VERSION = "1.1.0"
 
 
 def app_paths():
@@ -49,6 +51,7 @@ def app_paths():
 
 
 ROOT, WEB_DIR, DEFAULT_OUT = app_paths()
+HISTORY_DB = HistoryDB(ROOT / "history.db")  # Connections open on demand.
 
 
 SETTINGS_LOCK = threading.Lock()
@@ -58,7 +61,7 @@ def validate_settings(values):
     if not isinstance(values, dict):
         raise ValueError
     for key, value in values.items():
-        if key in ("audio", "cover", "gif", "keep_mp4", "show"):
+        if key in ("audio", "cover", "gif", "keep_mp4", "show", "skip_existing"):
             valid = type(value) is bool
         elif key in ("width", "fps"):
             low, high = (80, 1600) if key == "width" else (5, 30)
@@ -367,15 +370,22 @@ class Runner:
             log(f"[cookie] 文件不存在，忽略: {cookies}")
             cookies = None
 
-        try:
-            fetcher = None if cached else self.get_fetcher(not opts.show, cookies)
-        except Exception as exc:
-            job.status = "error"
-            job.finished = now()
-            job.errors.append({"source": "-", "error": str(exc)})
-            log(f"启动浏览器失败: {exc}", "error")
-            BUS.emit(job.id, "status", {"status": "error"})
-            return
+        fetcher = None
+
+        def browser():
+            nonlocal fetcher
+            if fetcher is None:
+                fetcher = self.get_fetcher(not opts.show, cookies)
+                fetcher.preview_only = job.kind == "parse" or opts.cover_only
+                fetcher.should_cancel = job.cancel_event.is_set
+            return fetcher
+
+        def previous(aid):
+            try:
+                return HISTORY_DB.lookup_aweme_ids([aid]).get(aid)
+            except (sqlite3.Error, OSError) as exc:
+                log(f"历史记录不可用: {exc}", "error")
+                return None
 
         for idx, item in enumerate(job.items):
             if job.cancel_event.is_set():
@@ -383,28 +393,35 @@ class Runner:
             BUS.emit(job.id, "item", {"index": idx, "state": "running"})
             job.item_states[idx] = "running"
             log(f"--- 第 {idx + 1}/{total} 条 ---")
-            if fetcher is not None:
-                fetcher.preview_only = job.kind == "parse" or opts.cover_only
-                fetcher.should_cancel = job.cancel_event.is_set
-            downloader = dy.Downloader(
-                fetcher, out_dir, opts, log=log,
-                on_progress=lambda done, tot, label, i=idx: self._progress(
-                    job, i, done, tot, label),
-                should_cancel=job.cancel_event.is_set,
-            )
             try:
-                if job.kind == "parse":
-                    aid = fetcher.resolve_aweme_id(item)
+                check = job.kind == "download" and not cached and opts.skip_existing
+                aid = dy.extract_aweme_id(item) if check else None
+                if not cached and not aid:
+                    aid = browser().resolve_aweme_id(item)
                     if not aid:
                         raise ValueError("链接里找不到作品 id")
                     aid = str(aid)
-                    detail = fetcher.get_detail(aid)
+                existing = previous(aid) if check else None
+                if existing and existing["exists_on_disk"]:
+                    res = dict(existing, skipped=True, count=0)
+                elif job.kind == "parse":
+                    detail = browser().get_detail(aid)
                     res = dy.extract_preview(detail, aid)
+                    res["downloaded_before"] = previous(aid)
                     job.details[aid] = detail
-                elif cached:
-                    res = downloader.save(cached[item], item, job.indices)
                 else:
-                    res = downloader.handle(item)
+                    downloader = dy.Downloader(
+                        fetcher, out_dir, opts, log=log,
+                        on_progress=lambda done, tot, label, i=idx: self._progress(
+                            job, i, done, tot, label),
+                        should_cancel=job.cancel_event.is_set,
+                    )
+                    if cached:
+                        res = downloader.save(cached[item], item, job.indices)
+                    else:
+                        res = downloader.save(browser().get_detail(aid), aid)
+                    if not res["count"]:
+                        raise RuntimeError("未保存任何文件")
             except dy.Cancelled:
                 job.item_states[idx] = "cancelled"
                 BUS.emit(job.id, "item", {"index": idx, "state": "cancelled"})
@@ -420,21 +437,27 @@ class Runner:
                 if "Target page, context or browser has been closed" in msg or \
                    "Browser has been closed" in msg:
                     self.close_fetcher()
-                    try:
-                        fetcher = None if cached else self.get_fetcher(not opts.show, cookies)
-                    except Exception:
-                        job.status = "error"
-                        break
+                    fetcher = None
                 continue
 
-            if job.kind != "parse":
+            skipped = res.get("skipped", False)
+            if skipped:
+                log(f"已跳过已下载作品 {aid} · {res['folder']}")
+            elif job.kind == "download":
                 job.folder = res["folder"]
                 res["rel_dir"] = Path(job.folder).relative_to(job.out_root).as_posix()
+                try:
+                    HISTORY_DB.record(res)
+                    BUS.emit(job.id, "history_updated")
+                except (sqlite3.Error, OSError) as exc:
+                    log(f"文件已保存，写入历史记录失败: {exc}", "error")
+                log(f"完成：{res['count']} 个文件")
+            else:
+                log("预览就绪")
             job.results.append(res)
-            job.item_states[idx] = "ok"
+            job.item_states[idx] = "skipped" if skipped else "ok"
             BUS.emit(job.id, "result", {"index": idx, "result": res})
-            BUS.emit(job.id, "item", {"index": idx, "state": "ok"})
-            log("预览就绪" if job.kind == "parse" else f"完成：{res['count']} 个文件")
+            BUS.emit(job.id, "item", {"index": idx, "state": job.item_states[idx]})
 
         if job.cancel_event.is_set():
             job.status = "cancelled"
@@ -443,7 +466,9 @@ class Runner:
         else:
             job.status = "done"
         job.finished = now()
-        log(f"[任务] {job.status}，成功 {len(job.results)} 条，失败 {len(job.errors)} 条")
+        skipped_count = job.item_states.count("skipped")
+        log(f"[任务] {job.status}，成功 {len(job.results) - skipped_count} 条，"
+            f"跳过 {skipped_count} 条，失败 {len(job.errors)} 条")
         BUS.emit(job.id, "status", {"status": job.status})
         BUS.emit(job.id, "job_done", {"status": job.status})
 
@@ -610,6 +635,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._proxy(urllib.parse.parse_qs(parsed.query, keep_blank_values=True))
             if path == "/api/settings":
                 return self._json({"ok": True, "settings": settings()})
+            if path == "/api/history":
+                try:
+                    limit = min(500, max(0, int(qs.get("limit", ["100"])[0])))
+                except ValueError:
+                    return self._error("数量无效")
+                items = HISTORY_DB.list_recent(limit, qs.get("q", [""])[0])
+                return self._json({"ok": True, "items": items, "total": HISTORY_DB.count()})
             if path == "/api/env":
                 return self._json({"ok": True, "env": env_info()})
             if path == "/api/jobs":
@@ -649,10 +681,34 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._error("请求内容无效")
         try:
-            if path == "/api/settings":
+            if path == "/api/settings" or path.startswith("/api/history/"):
                 origin = self.headers.get("Origin")
                 if origin and origin != "http://" + self.headers.get("Host", ""):
                     return self._error("请求来源无效", 403)
+            if path == "/api/history/check":
+                ids = body.get("aweme_ids", [])
+                text = body.get("text", "")
+                if not isinstance(ids, list) or not isinstance(text, str):
+                    return self._error("作品参数无效")
+                keys = {str(x) for x in ids if str(x).isdigit()}
+                for item in dy.split_items(text):
+                    aid = dy.extract_aweme_id(item)
+                    if aid:
+                        keys.add(aid)
+                keys.update(dy.BARE_ID_RE.findall(text))
+                return self._json({"ok": True, "matches": HISTORY_DB.lookup_aweme_ids(keys)})
+            if path == "/api/history/clear":
+                HISTORY_DB.clear()
+                BUS.emit(None, "history_updated")
+                return self._json({"ok": True})
+            m = re.fullmatch(r"/api/history/([0-9]{1,18})/open", path)
+            if m:
+                row = HISTORY_DB.get(int(m.group(1)))
+                if not row or not Path(row["folder"]).is_dir():
+                    return self._error("记录或目录不存在", 404)
+                open_path(row["folder"])
+                return self._json({"ok": True})
+            if path == "/api/settings":
                 try:
                     values = settings(body.get("settings", body))
                 except ValueError:
@@ -686,6 +742,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         parsed = urllib.parse.urlparse(self.path)
+        match = re.fullmatch(r"/api/history/([0-9]{1,18})", parsed.path)
+        if match:
+            if not HISTORY_DB.delete(int(match.group(1))):
+                return self._error("记录不存在", 404)
+            BUS.emit(None, "history_updated")
+            return self._json({"ok": True})
         m = re.match(r"^/api/jobs/([0-9a-f]+)$", parsed.path)
         if not m:
             return self._error("没这个接口", 404)

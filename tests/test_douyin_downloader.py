@@ -1,6 +1,8 @@
 import io
 import json
 import queue
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -16,6 +18,7 @@ from urllib.parse import quote, urlencode
 import desktop_app as desktop
 import dy_downloader as dy
 import webui as web
+from history_db import HistoryDB
 from scripts.package import package
 
 
@@ -202,8 +205,10 @@ class Files(OfflineTest):
         self.assertEqual(path.name, f"douyin-downloader-v{web.VERSION}.zip")
         with zipfile.ZipFile(path) as archive:
             self.assertIsNone(archive.testzip())
+            self.assertFalse({"history.db", "history.db-wal", "history.db-shm",
+                              "settings.json"}.intersection(archive.namelist()))
             self.assertCountEqual(archive.namelist(), [
-                "dy_downloader.py", "webui.py", "webui/index.html", "webui/style.css",
+                "dy_downloader.py", "webui.py", "history_db.py", "webui/index.html", "webui/style.css",
                 "webui/app.js", "LICENSE", "README.md", "requirements.txt",
                 "desktop_app.py", "抖音下载器.bat"])
 
@@ -302,12 +307,64 @@ class Desktop(unittest.TestCase):
         self.assertFalse(runner.thread.is_alive())
 
 
+class HistoryStore(OfflineTest):
+    def setUp(self):
+        super().setUp()
+        self.db = HistoryDB(self.root / "history.db")
+        self.result = self.downloader.save(detail(False), ID)
+
+    def test_wal_indexes_and_restart(self):
+        self.assertFalse(self.db.path.exists())
+        rid = self.db.record(self.result)
+        reopened = HistoryDB(self.db.path)
+        row = reopened.get(rid)
+        self.assertEqual(row["files"], self.result["files"])
+        self.assertEqual(row["file_count"], 2)
+        self.assertTrue(Path(row["cover_path"]).is_file())
+        conn = sqlite3.connect(self.db.path)
+        try:
+            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            self.assertEqual(len(conn.execute("PRAGMA index_list(downloads)").fetchall()), 2)
+        finally:
+            conn.close()
+
+    def test_latest_search_and_disk_status(self):
+        self.db.record(self.result)
+        other = self.root / "empty"
+        other.mkdir()
+        rid = self.db.record(dict(self.result, folder=str(other), author="O'Brien",
+                                  title="100% 测试", work_stem="Unique_Name"))
+        row = self.db.lookup_aweme_ids([ID, OTHER])[ID]
+        self.assertEqual(row["id"], rid)
+        self.assertFalse(row["exists_on_disk"])
+        for term in ("O'Brien", "%", "unique_", ID[-7:]):
+            self.assertEqual(self.db.list_recent(1, term)[0]["id"], rid)
+        self.assertEqual(self.db.list_recent(query="' OR 1=1 --"), [])
+        (other / "renamed.jpg").touch()
+        self.assertTrue(self.db.get(rid)["exists_on_disk"])
+        other.rename(self.root / "moved")
+        self.assertFalse(self.db.get(rid)["exists_on_disk"])
+        self.assertTrue(self.db.delete(rid))
+        self.assertFalse(self.db.delete(rid))
+        self.assertTrue(self.db.lookup_aweme_ids([ID])[ID]["exists_on_disk"])
+
+    def test_concurrent_records(self):
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            ids = list(pool.map(self.db.record, [self.result] * 12))
+        self.assertEqual(len(set(ids)), 12)
+        self.assertEqual(self.db.count(), 12)
+        self.assertEqual(self.db.clear(), 12)
+        self.assertEqual(self.db.list_recent(), [])
+        self.assertTrue(Path(self.result["folder"]).is_dir())
+
+
 class Endpoints(OfflineTest):
     def setUp(self):
         super().setUp()
         for attr, value in (("STORE", web.JobStore()), ("WORK_QUEUE", queue.Queue()),
                             ("BUS", web.EventBus())):
             self.mock(web, attr, new=value)
+        self.mock(web, "HISTORY_DB", new=HistoryDB(self.root / "history.db"))
         self.runner = web.Runner()
         self.runner.sink = Mock(return_value=Mock())
         self.fetch = self.mock(self.runner, "get_fetcher")
@@ -348,7 +405,7 @@ class Endpoints(OfflineTest):
         return data
 
     def test_settings_persist_across_servers(self):
-        self.assertEqual(web.VERSION, "1.0.3")
+        self.assertEqual(web.VERSION, "1.1.0")
         self.mock(web, "ROOT", new=self.root)
         path = self.root / "settings.json"
         self.assertEqual(self.request("/api/settings")["settings"], {})
@@ -375,6 +432,82 @@ class Endpoints(OfflineTest):
             self.request("/api/settings", {"audio": False}, 500)
         self.assertEqual(self.request("/api/settings")["settings"], {"audio": True})
         self.assertEqual([p.name for p in self.root.iterdir()], ["settings.json"])
+
+    def test_history_endpoints_preserve_files(self):
+        self.run_job("/api/jobs", {"text": ID + "\n" + OTHER, "options": {"out": str(self.out)}})
+        recent = self.request("/api/history?limit=1")
+        self.assertEqual(recent["total"], 2)
+        self.assertEqual(len(recent["items"]), 1)
+        self.assertEqual(recent["items"][0]["aweme_id"], OTHER)
+        self.request("/api/history?limit=bad", status=400)
+        items = self.request("/api/history?q=" + ID)["items"]
+        self.assertEqual(len(items), 1)
+        row = items[0]
+        self.assertEqual(row["file_count"], 4)
+        self.assertEqual(row["type"], "album")
+        self.assertTrue(any(e["type"] == "history_updated" for e in web.BUS.events))
+        self.fetch.reset_mock()
+        for payload in ({"aweme_ids": [ID, OTHER, CLASH]},
+                        {"text": "https://www.douyin.com/note/" + ID + "\n" + OTHER}):
+            self.assertEqual(set(self.request("/api/history/check", payload)["matches"]), {ID, OTHER})
+        self.fetch.assert_not_called()
+        path = "/api/history/" + str(row["id"])
+        with patch.object(web, "open_path") as opened:
+            self.request(path + "/open", {})
+            opened.assert_called_once_with(row["folder"])
+            remaining = list(self.out.rglob("*"))
+            self.request(path, method="DELETE")
+            self.request(path, method="DELETE", status=404)
+            self.request(path + "/open", {}, 404)
+            self.assertEqual(self.request("/api/history")["total"], 1)
+            self.request("/api/history/clear", {})
+            self.assertEqual(self.request("/api/history")["total"], 0)
+            self.assertCountEqual(list(self.out.rglob("*")), remaining)
+
+    def test_skip_direct_and_allow_preview_override(self):
+        opts = {"out": str(self.out), "skip_existing": True}
+        body = {"text": ID, "options": opts}
+        self.mock(web, "ROOT", new=self.root)
+        self.request("/api/settings", opts)
+        self.assertTrue(self.request("/api/settings")["settings"]["skip_existing"])
+        self.run_job("/api/jobs", body)
+        self.fetch.reset_mock()
+        self.http.reset_mock()
+        skipped = self.run_job("/api/jobs", body)
+        self.assertTrue(skipped["results"][0]["skipped"])
+        self.assertEqual(skipped["item_states"], ["skipped"])
+        self.fetch.assert_not_called()
+        self.http.assert_not_called()
+        self.assertEqual(web.HISTORY_DB.count(), 1)
+        parsed = self.run_job(body=body)
+        prior = parsed["results"][0]["downloaded_before"]
+        self.assertTrue(prior["exists_on_disk"])
+        self.fetch.reset_mock()
+        self.run_job("/api/jobs/" + parsed["id"] + "/download", {"cover_only": True})
+        self.fetch.assert_not_called()
+        self.http.assert_called_once()
+        self.assertEqual(web.HISTORY_DB.count(), 2)
+        self.assertEqual(web.HISTORY_DB.list_recent()[0]["type"], "cover")
+
+    def test_missing_folder_and_short_link(self):
+        self.run_job("/api/jobs")
+        body = {"text": "https://v.douyin.com/test/", "options": {"out": str(self.out), "skip_existing": True}}
+        self.fetch.return_value.resolve_aweme_id.side_effect = lambda text: ID
+        self.fetch.return_value.get_detail.reset_mock()
+        self.assertTrue(self.run_job("/api/jobs", body)["results"][0]["skipped"])
+        self.fetch.return_value.get_detail.assert_not_called()
+        row = web.HISTORY_DB.list_recent()[0]
+        Path(row["folder"]).rename(self.root / "elsewhere")
+        self.request("/api/history/" + str(row["id"]) + "/open", {}, 404)
+        self.run_job("/api/jobs", body)
+        self.fetch.return_value.get_detail.assert_called_once_with(ID)
+        self.assertEqual(web.HISTORY_DB.count(), 2)
+
+    def test_history_failure_does_not_lose_download(self):
+        with patch.object(web.HISTORY_DB, "record", side_effect=sqlite3.OperationalError):
+            saved = self.run_job("/api/jobs")
+        self.assertTrue(Path(saved["results"][0]["folder"]).is_dir())
+        self.assertEqual(web.HISTORY_DB.count(), 0)
 
     def test_parse_cached_save_and_attachment(self):
         parsed = self.run_job()

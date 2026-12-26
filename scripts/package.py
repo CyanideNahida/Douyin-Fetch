@@ -5,7 +5,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    "dy_downloader.py", "webui.py",
+    "dy_downloader.py", "webui.py", "history_db.py",
     "webui/index.html", "webui/app.js", "webui/style.css",
     "README.md", "LICENSE", "requirements.txt",
     "desktop_app.py", "抖音下载器.bat",

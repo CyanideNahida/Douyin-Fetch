@@ -13,6 +13,7 @@
     detect: $("detect"),
     pasteBtn: $("pasteBtn"),
     clearBtn: $("clearBtn"),
+    optSkipExisting: $("optSkipExisting"),
     optCover: $("optCover"),
     optAudio: $("optAudio"),
     optGif: $("optGif"),
@@ -160,6 +161,7 @@
       const { settings } = await apiJson("/api/settings");
       if (Object.keys(settings).length) saved = settings;
     } catch (_) { $("saveStatus").textContent = "使用本地缓存"; }
+    el.optSkipExisting.checked = saved.skip_existing === true;
     if (typeof saved.cover === "boolean") el.optCover.checked = saved.cover;
     if (typeof saved.audio === "boolean") el.optAudio.checked = saved.audio;
     if (typeof saved.gif === "boolean") el.optGif.checked = saved.gif;
@@ -180,6 +182,7 @@
     fps = Math.min(30, Math.max(5, fps));
 
     const opts = {
+      skip_existing: el.optSkipExisting.checked,
       cover: el.optCover.checked,
       audio: el.optAudio.checked,
       gif: el.optGif.checked,
@@ -428,6 +431,7 @@
     queued: "等待",
     running: "处理中…",
     ok: "完成",
+    skipped: "已跳过",
     fail: "失败",
     cancelled: "已取消",
   };
@@ -479,6 +483,7 @@
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...selection, options: collectOptions() }),
       });
+      showHistory(false);
       addJob(data.job);
       toast("已加入下载队列");
     } catch (err) {
@@ -553,12 +558,16 @@
       h("div", { class: "result-head" },
         h("span", { class: "kind", text: album ? "图文" : "视频" }),
         h("strong", { class: "rtitle", text: res.desc || res.title, title: res.desc }),
-        h("span", { class: "rsub", text: resultSubtitle(res) })),
+        h("span", { class: "rsub", text: resultSubtitle(res) }),
+        previousBadge(res.aweme_id, res.downloaded_before)),
       grid, h("div", { class: "result-foot" }, tools, actions));
   }
 
   function buildResultCard(job, res) {
     if (job.kind === "parse") return buildPreviewCard(job, res);
+    if (res.skipped) return h("div", { class: "result" },
+      h("span", { class: "kind", text: "已跳过" }),
+      h("span", { class: "rtitle", text: res.title }), previousBadge(res.aweme_id, res));
     const rel = (res.rel_dir || "").replace(/^\/+|\/+$/g, "");
     const join = (name) => (rel ? `${rel}/${name}` : name);
     const files = Array.isArray(res.files) ? res.files : [];
@@ -691,6 +700,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: el.links.value, options }),
       });
+      showHistory(false);
       addJob(data.job, { prepend: true });
       el.links.value = "";
       refreshDetect();
@@ -927,6 +937,10 @@
   }
 
   function handleEvent(ev) {
+    if (ev.type === "history_updated") {
+      scheduleHistory();
+      return;
+    }
     const job = S.jobs.get(ev.job);
     if (!job) {
       // 本页没见过的任务（比如别的标签页创建的）：补拉一次
@@ -1051,9 +1065,121 @@
     }
   }
 
+  // Local download history
+  function historyDate(seconds) {
+    const d = new Date(seconds * 1000);
+    const two = n => String(n).padStart(2, "0");
+    return [d.getFullYear(), two(d.getMonth() + 1), two(d.getDate())].join("-")
+      + " " + two(d.getHours()) + ":" + two(d.getMinutes());
+  }
+
+  function folderButton(row, text) {
+    return h("button", {
+      class: "btn tiny", text, title: row.folder, disabled: !row.exists_on_disk,
+      onclick: async () => {
+        try {
+          await apiJson("/api/history/" + row.id + "/open", { method: "POST" });
+        } catch (err) {
+          toast(err.message, true);
+          scheduleHistory();
+        }
+      },
+    });
+  }
+
+  function previousBadge(aid, row) {
+    const badge = h("div", { class: "previous", dataset: { aid }, hidden: !row });
+    if (row) badge.append(h("span", {
+      class: row.exists_on_disk ? "saved" : "moved",
+      text: "已下载过 · " + historyDate(row.updated_at).slice(0, 10),
+      title: row.exists_on_disk ? row.folder : "文件已移动",
+    }), folderButton(row, "打开已有目录"));
+    return badge;
+  }
+
+  function historyRow(row) {
+    const remove = h("button", {
+      class: "btn tiny ghost", text: "移除", title: "只移除记录，保留本地文件",
+      onclick: async () => {
+        try {
+          await apiJson("/api/history/" + row.id, { method: "DELETE" });
+          scheduleHistory();
+        } catch (err) { toast(err.message, true); }
+      },
+    });
+    return h("div", { class: "history-row" },
+      h("div", { class: "history-work", title: row.work_stem },
+        h("strong", { text: row.title || row.work_stem }),
+        h("span", { text: "@" + row.author + "  ·  " + row.aweme_id })),
+      h("span", { class: "kind " + row.type, text: ({video:"视频", album:"图文", cover:"封面"})[row.type] || row.type }),
+      h("span", { text: row.file_count }),
+      h("time", { text: historyDate(row.updated_at) }),
+      h("span", { class: row.exists_on_disk ? "saved" : "moved",
+        text: row.exists_on_disk ? "已保存" : "文件已移动" }),
+      h("div", { class: "btn-row" }, folderButton(row, "打开目录"), remove));
+  }
+
+  let historyTimer, historySeq = 0;
+  async function refreshHistory(updateBadges = false) {
+    const seq = ++historySeq;
+    const query = $("historySearch").value.trim();
+    const limit = $("historyPanel").hidden ? 0 : 100;
+    try {
+      const data = await apiJson("/api/history?" + new URLSearchParams({ q: query, limit }));
+      if (seq !== historySeq) return;
+      $("historyCount").textContent = data.total;
+      $("clearHistory").disabled = !data.total;
+      if (limit) {
+        const rows = data.items.map(historyRow);
+        if (!rows.length) rows.push(h("div", { class: "empty", text: query ? "未找到匹配记录" : "暂无下载记录" }));
+        $("historyList").replaceChildren(...rows);
+      }
+      if (!updateBadges) return;
+      const badges = [...document.querySelectorAll(".previous")];
+      if (!badges.length) return;
+      const { matches } = await apiJson("/api/history/check", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aweme_ids: badges.map(b => b.dataset.aid) }),
+      });
+      if (seq === historySeq) for (const badge of badges) {
+        const aid = badge.dataset.aid;
+        badge.replaceWith(previousBadge(aid, matches[aid]));
+      }
+    } catch (err) { toast("无法读取历史记录 · " + err.message, true); }
+  }
+
+  function scheduleHistory() {
+    clearTimeout(historyTimer);
+    historyTimer = setTimeout(() => refreshHistory(true), 120);
+  }
+
+  function showHistory(active) {
+    $("currentTab").setAttribute("aria-pressed", String(!active));
+    $("historyTab").setAttribute("aria-pressed", String(active));
+    $("currentPanel").hidden = el.clearDone.hidden = active;
+    $("historyPanel").hidden = $("historyTools").hidden = !active;
+    if (active) refreshHistory();
+  }
+
+  function setupHistory() {
+    $("currentTab").onclick = () => showHistory(false);
+    $("historyTab").onclick = () => showHistory(true);
+    $("historySearch").oninput = scheduleHistory;
+    $("clearHistory").onclick = async () => {
+      if (!confirm("清空全部下载历史？仅移除历史记录，保留磁盘上的所有文件。")) return;
+      try {
+        await apiJson("/api/history/clear", { method: "POST" });
+        $("historySearch").value = "";
+        scheduleHistory();
+      } catch (err) { toast(err.message, true); }
+    };
+    refreshHistory();
+  }
+
   async function boot() {
     window.addEventListener("pywebviewready", setupPickers);
     setupPickers();
+    setupHistory();
     await loadOptions();
     refreshOptions();
     const panel = document.querySelector(".options-card");

@@ -574,7 +574,7 @@ def webp_to_jpg(src, dst, should_cancel=None):
 
 def normalize_options(opts=None):
     """把 dict / Namespace / None 统一成带默认值的 Namespace。"""
-    defaults = dict(audio=False, gif=True, width=400, fps=12, keep_mp4=True,
+    defaults = dict(skip_existing=False, audio=False, gif=True, width=400, fps=12, keep_mp4=True,
                     cover=False, cover_only=False, show=False, cookies=None, out="douyin_dl")
     if opts is None:
         data = {}
@@ -659,7 +659,7 @@ class Downloader:
             self._write_meta(folder, detail, aweme_id)
 
         del preview["media"], preview["cover_url"]
-        return dict(preview, work_stem=folder.name, folder=str(folder), count=saved,
+        return dict(preview, cover_only=cover_only, work_stem=folder.name, folder=str(folder), count=saved,
                     cover=cover, cover_filename=cover if public else f"{folder.name}_cover.jpg",
                     files=self._collect_files(folder, existing))
 

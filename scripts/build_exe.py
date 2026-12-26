@@ -24,6 +24,7 @@ def build():
             "--noconfirm", "--clean", "--name", NAME, "--noupx",
             "--distpath", temp, "--workpath", str(stage / "work"), "--specpath", temp,
             "--add-data", f"{ROOT / 'webui'};webui",
+            "--hidden-import", "history_db",
             "--collect-all", "playwright", "--copy-metadata", "playwright",
             "--collect-data", "webview", "--hidden-import", "webview.platforms.winforms",
             "--hidden-import", "webview.platforms.edgechromium",
@@ -38,6 +39,8 @@ def build():
         # Only archive fresh build products. Never package or delete local downloads.
         with ZipFile(stage / target.name, "w", ZIP_DEFLATED, compresslevel=5) as archive:
             for path in sorted(app.rglob("*")):
+                if path.name.lower() in {"history.db", "history.db-wal", "history.db-shm", "settings.json"}:
+                    raise ValueError(f"Private data in build: {path.name}")
                 if path.is_file():
                     archive.write(path, path.relative_to(stage))
         shutil.copytree(app, dist / NAME, dirs_exist_ok=True)
