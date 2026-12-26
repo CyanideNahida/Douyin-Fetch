@@ -1,0 +1,27 @@
+"""Build the standalone release using an explicit list of public files."""
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = (
+    "dy_downloader.py", "webui.py",
+    "webui/index.html", "webui/app.js", "webui/style.css",
+    "README.md", "LICENSE", "requirements.txt",
+    "启动WebUI.bat", "抖音下载器.bat",
+)
+
+
+def package(output_dir=ROOT / "dist"):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    target = output_dir / "douyin-downloader-v1.1.0.zip"
+    with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
+        for name in FILES:
+            source = ROOT / name
+            if source.resolve() != source or not source.is_file():
+                raise ValueError(f"Missing or linked release file: {name}")
+            archive.write(source, name)
+    return target
+
+
+if __name__ == "__main__":
+    print(package())

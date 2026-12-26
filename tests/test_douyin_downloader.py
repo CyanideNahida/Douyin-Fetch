@@ -1,0 +1,259 @@
+import io
+import json
+import queue
+import tempfile
+import threading
+import unittest
+import zipfile
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.parse import quote, urlencode
+
+import dy_downloader as dy
+import webui as web
+from scripts.package import package
+
+
+ID = "1234567890123456789"
+OTHER = "2234567890123456790"
+CLASH = "3234567890123456789"
+IMAGE = "https://p3.douyinpic.com/image"
+VIDEO = "https://v3.douyinvod.com/video"
+
+
+def detail(album=True):
+    video = {"play_addr": {"url_list": [VIDEO]}, "cover": {"url_list": [IMAGE]},
+             "duration": 8000}
+    data = {"author": {"nickname": "小明"}, "desc": "日落", "video": video}
+    if album:
+        data["images"] = [{"url_list": [IMAGE + "1"]}, {"url_list": [IMAGE + "2"]},
+                          {"url_list": [IMAGE + "3"], "video": video}]
+    return data
+
+
+def download(url, path, **kwargs):
+    Path(path).write_bytes(b"data")
+    return 4, "image/jpeg"
+
+
+def convert(src, dst, *args, **kwargs):
+    Path(dst).write_bytes(b"converted")
+
+
+class OfflineTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.out = self.root / "output"
+        self.downloader = dy.Downloader(None, self.out, {"audio": True}, log=Mock())
+        self.http = self.mock(dy, "http_download", side_effect=download)
+        self.mock(dy, "to_gif", side_effect=convert)
+        self.mock(dy, "to_mp3", side_effect=convert)
+
+    def mock(self, obj, attr, **kwargs):
+        p = patch.object(obj, attr, **kwargs)
+        self.addCleanup(p.stop)
+        return p.start()
+
+
+class Files(OfflineTest):
+    def test_preview_browser_skips_media(self):
+        fetcher = dy.Fetcher.__new__(dy.Fetcher)
+        fetcher.ctx = Mock()
+        fetcher.preview_only = True
+        page = fetcher._new_page()
+        handler = page.route.call_args.args[1]
+        for kind in ("image", "media", "xhr", "document"):
+            route = Mock()
+            route.request.resource_type = kind
+            handler(route)
+            if kind in ("image", "media"):
+                route.abort.assert_called_once()
+            else:
+                route.continue_.assert_called_once()
+
+    def test_names(self):
+        for a, b in [("同名", "同名"), ("", ""), ("长" * 36 + "甲", "长" * 36 + "乙")]:
+            name = dy.build_work_stem("小/明", a, ID)
+            self.assertEqual(name, f"小明_{dy.safe_name(a)}_456789")
+            self.assertNotEqual(name, dy.build_work_stem("小/明", b, OTHER))
+        self.assertEqual(dy.build_work_stem("a" * 22, "", ID), "a" * 20 + "_douyin_456789")
+
+    def test_unique_path(self):
+        path = self.root / "abc.mp4"
+        self.assertEqual(dy.unique_path(path), path)
+        path.touch()
+        self.assertEqual(dy.unique_path(path).name, "abc_2.mp4")
+        dy.unique_path(path).touch()
+        self.assertEqual(dy.unique_path(path).name, "abc_3.mp4")
+
+    def test_preview_is_pure(self):
+        with patch.object(Path, "mkdir", side_effect=AssertionError), \
+                patch("builtins.open", side_effect=AssertionError), \
+                patch("io.open", side_effect=AssertionError):
+            album = json.loads(json.dumps(dy.extract_preview(detail(), ID)))
+            video = dy.extract_preview(detail(False), OTHER)
+        self.http.assert_not_called()
+        self.assertEqual(album["media"][2]["kind"], "live")
+        self.assertEqual(album["media"][2]["filename"], "小明_日落_456789_03.gif")
+        self.assertEqual(video["media"][0]["urls"], [VIDEO])
+        self.assertEqual(video["cover_url"], IMAGE)
+        self.assertEqual(video["duration_ms"], 8000)
+
+    def test_selected_and_repeated_album(self):
+        result = self.downloader.save(detail(), ID, [2, 3])
+        self.assertEqual([c.args[0] for c in self.http.call_args_list], [IMAGE + "2", VIDEO])
+        self.assertEqual([f["name"] for f in result["files"]],
+                         ["小明_日落_456789_02.jpg", "小明_日落_456789_03.gif",
+                          "小明_日落_456789_03.mp4"])
+        again = self.downloader.save(detail(), ID, [2])
+        self.assertEqual([f["name"] for f in again["files"]], ["小明_日落_456789_02_2.jpg"])
+
+    def test_full_id_fallback_and_repeat(self):
+        stem = "小明_日落_456789"
+        folder = self.out / stem
+        folder.mkdir(parents=True)
+        original = folder / (stem + ".mp4")
+        original.write_bytes(b"original")
+        result = self.downloader.save(detail(False), ID)
+        self.assertEqual(original.read_bytes(), b"original")
+        self.assertEqual({f["name"] for f in result["files"]}, {stem + "_2.mp4", stem + ".mp3"})
+        clash = self.downloader.save(detail(False), CLASH)
+        self.assertEqual(clash["work_stem"], "小明_日落_" + CLASH)
+        self.assertEqual(Path(clash["folder"]).name, clash["work_stem"])
+        (Path(clash["folder"]) / "_meta.json").write_text('{"aweme_id":"different"}')
+        self.assertEqual(self.downloader.save(detail(False), CLASH)["work_stem"],
+                         clash["work_stem"] + "_2")
+
+    def test_package(self):
+        path = package(self.root)
+        self.assertEqual(path.name, "douyin-downloader-v1.1.0.zip")
+        with zipfile.ZipFile(path) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertCountEqual(archive.namelist(), [
+                "dy_downloader.py", "webui.py", "webui/index.html", "webui/style.css",
+                "webui/app.js", "LICENSE", "README.md", "requirements.txt",
+                "启动WebUI.bat", "抖音下载器.bat"])
+
+
+class Endpoints(OfflineTest):
+    def setUp(self):
+        super().setUp()
+        for attr, value in (("STORE", web.JobStore()), ("WORK_QUEUE", queue.Queue()),
+                            ("BUS", web.EventBus())):
+            self.mock(web, attr, new=value)
+        self.runner = web.Runner()
+        self.runner.sink = Mock(return_value=Mock())
+        self.fetch = self.mock(self.runner, "get_fetcher")
+        self.fetch.return_value.resolve_aweme_id.side_effect = str
+        self.fetch.return_value.get_detail.side_effect = lambda aid: detail(aid == ID)
+        self.upstream = self.mock(web.MEDIA_OPENER, "open")
+        server = web.ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        self.address = server.server_address
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+    def request(self, path, body=None, status=200, headers=None, method=None):
+        conn = HTTPConnection(*self.address, timeout=4)
+        try:
+            conn.request(method or ("POST" if body is not None else "GET"), path,
+                         json.dumps(body) if body is not None else None, headers or {})
+            response = conn.getresponse()
+            raw = response.read()
+            self.assertEqual(response.status, status, raw)
+            if response.headers.get_content_type() == "application/json":
+                return json.loads(raw)
+            return response.headers, raw
+        finally:
+            conn.close()
+
+    def run_job(self, path="/api/parse", body=None):
+        if body is None:
+            body = {"text": ID, "options": {"out": str(self.out)}}
+        job_id = self.request(path, body)["job"]["id"]
+        job = web.WORK_QUEUE.get_nowait()
+        self.assertEqual(job.id, job_id)
+        self.runner.execute(job)
+        data = self.request("/api/jobs/" + job_id)["job"]
+        self.assertEqual(data["status"], "done", data)
+        return data
+
+    def test_parse_cached_save_and_attachment(self):
+        parsed = self.run_job()
+        self.assertFalse(list(self.root.iterdir()))
+        self.http.assert_not_called()
+        self.assertIsNone(parsed["out_root"])
+        self.assertEqual(parsed["results"][0]["type"], "album")
+        self.assertNotIn("details", parsed)
+        self.assertTrue(any(e["type"] == "result" for e in web.BUS.events))
+        path = "/api/jobs/" + parsed["id"] + "/download"
+        for indices in ([], [0], [4], [True], ["1"]):
+            self.request(path, {"aweme_id": ID, "indices": indices}, 400)
+        self.request(path, {"aweme_id": OTHER}, 404)
+        job = self.run_job(path, {"aweme_id": ID, "indices": [2]})
+        self.fetch.assert_called_once()
+        self.fetch.return_value.get_detail.assert_called_once_with(ID)
+        res = job["results"][0]
+        name = "小明_日落_456789_02.jpg"
+        self.assertEqual([f["name"] for f in res["files"]], [name])
+        query = urlencode({"p": res["rel_dir"] + "/" + name, "download": 1})
+        headers, data = self.request("/api/jobs/" + job["id"] + "/file?" + query)
+        self.assertEqual(data, b"data")
+        self.assertEqual(headers["Content-Disposition"], "attachment; filename*=UTF-8''" + quote(name))
+
+    def test_proxy_scope_range_and_delete(self):
+        job = self.run_job()
+        args = dict(job_id=job["id"], aweme_id=ID, role="media", stream="video", index=3)
+
+        def proxy(**overrides):
+            return "/api/proxy?" + urlencode({**args, **overrides})
+
+        self.request(proxy(url="http://localhost"), status=400)
+        self.request(proxy(index=0), status=400)
+        self.request(proxy(aweme_id=OTHER), status=404)
+        self.request(proxy(role="other"), status=400)
+        cached = web.STORE.get(job["id"]).details[ID]
+        for url in ("file:///tmp", "http://127.0.0.1", "https://douyin.com.evil.test/",
+                    "https://douyin.com@localhost", "http://169.254.169.254"):
+            cached["images"][0]["url_list"] = [url]
+            self.request(proxy(index=1, stream="image"), status=404)
+            with self.assertRaises(web.urllib.error.URLError):
+                web.MediaRedirect().redirect_request(None, None, 302, "", {}, url)
+        self.upstream.assert_not_called()
+        response = io.BytesIO(b"clip")
+        response.status = 206
+        response.headers = {"Content-Type": "video/mp4", "Content-Range": "bytes 0-3/12",
+                            "Content-Length": "4", "Accept-Ranges": "bytes"}
+        self.upstream.return_value = response
+        headers, raw = self.request(proxy(), status=206, headers={"Range": "bytes=0-3"})
+        self.assertEqual(raw, b"clip")
+        self.assertEqual(headers["Content-Range"], "bytes 0-3/12")
+        req = self.upstream.call_args.args[0]
+        self.assertEqual(req.full_url, VIDEO)
+        self.assertEqual(req.get_header("Range"), "bytes=0-3")
+        self.assertEqual(req.get_header("Referer"), dy.HEADERS["Referer"])
+        self.assertEqual(req.get_header("User-agent"), dy.UA)
+        self.assertFalse(self.out.exists())
+        self.request("/api/jobs/" + job["id"], method="DELETE")
+        self.request(proxy(), status=404)
+
+    def test_download_all_and_direct(self):
+        body = {"text": ID + "\n" + OTHER, "options": {"out": str(self.out)}}
+        parsed = self.run_job(body=body)
+        saved = self.run_job("/api/jobs/" + parsed["id"] + "/download", {"options": {"gif": False}})
+        self.assertEqual([r["count"] for r in saved["results"]], [3, 1])
+        self.fetch.assert_called_once()
+        self.assertFalse(list(self.out.rglob("*.gif")))
+        direct = self.run_job("/api/jobs", body)
+        self.assertEqual(len(direct["results"]), 2)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(len(list(self.out.rglob("*.gif"))), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

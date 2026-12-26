@@ -129,7 +129,7 @@ def _id_from_url(url):
 
 def resolve_short_url(url, timeout=12, tries=2):
     """v.douyin.com 短链跟随 302，拿到带 id 的完整地址。"""
-    if not SHORT_RE.search(url or ""):
+    if not SHORT_RE.match(url or ""):
         return url
     for attempt in range(tries):
         try:
@@ -200,6 +200,7 @@ class Fetcher:
     def __init__(self, playwright, headless=True, cookie_file=None, log=log):
         self.playwright = playwright
         self.headless = headless
+        self.preview_only = False
         self.log = log
         self.browser = None
         self.ctx = None
@@ -269,7 +270,7 @@ class Fetcher:
         text = (text or "").strip()
         for raw in extract_urls(text) or []:
             u = clean_url(raw)
-            if SHORT_RE.search(u):
+            if SHORT_RE.match(u):
                 aid = _id_from_url(resolve_short_url(u))
                 if aid:
                     return aid
@@ -286,8 +287,19 @@ class Fetcher:
             return m.group(1)
         return None
 
-    def _id_from_browser(self, url):
+    def _new_page(self):
         page = self.ctx.new_page()
+        if self.preview_only:
+            def filter_media(route):
+                if route.request.resource_type in ("image", "media"):
+                    route.abort()
+                else:
+                    route.continue_()
+            page.route("**/*", filter_media)
+        return page
+
+    def _id_from_browser(self, url):
+        page = self._new_page()
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
             page.wait_for_timeout(1200)
@@ -308,7 +320,7 @@ class Fetcher:
         diag = ""
 
         for attempt in range(1, tries + 1):
-            page = self.ctx.new_page()
+            page = self._new_page()
             box = {}
 
             def on_response(resp):
@@ -438,6 +450,53 @@ def best_video_urls(video):
     return (video.get("play_addr") or {}).get("url_list") or []
 
 
+def build_work_stem(author, title, aweme_id):
+    return f"{safe_name(author, 20)}_{safe_name(title, 36)}_{str(aweme_id)[-6:]}"
+
+
+def unique_path(path: Path) -> Path:
+    candidate = path
+    n = 2
+    while candidate.exists() or candidate.is_symlink():
+        candidate = path.with_name(f"{path.stem}_{n}{path.suffix}")
+        n += 1
+    return candidate
+
+
+def extract_preview(detail, aweme_id):
+    author = (detail.get("author") or {}).get("nickname") or "douyin"
+    desc = detail.get("desc") or ""
+    title = safe_name(desc or f"作品{aweme_id}")
+    stem = build_work_stem(author, title, aweme_id)
+    video = detail.get("video") or {}
+    images = detail.get("images") or []
+    cover = None
+    for obj in (video.get("cover"), video.get("origin_cover"), detail.get("cover")):
+        if isinstance(obj, dict) and obj.get("url_list"):
+            cover = pick_url(obj["url_list"])
+            break
+
+    media = []
+    for idx, image in enumerate(images, 1):
+        urls = image.get("url_list") or []
+        play = best_video_urls(image.get("video") or {})
+        thumbs = image.get("thumb_url_list") or image.get("thumbnail") or []
+        if isinstance(thumbs, dict):
+            thumbs = thumbs.get("url_list") or []
+        thumb = pick_url(thumbs if isinstance(thumbs, list) else []) or pick_url(urls)
+        cover = cover or thumb
+        media.append(dict(index=idx, kind="live" if play else "image",
+                          urls=urls, video_urls=play, cover_url=thumb,
+                          filename=f"{stem}_{idx:02d}.{'gif' if play else 'jpg'}"))
+    if not images:
+        media.append(dict(index=1, kind="video", urls=best_video_urls(video),
+                          cover_url=cover, filename=f"{stem}.mp4"))
+    return dict(aweme_id=str(aweme_id), author=author, desc=desc, title=title,
+                work_stem=stem, type="album" if images else "video", cover_url=cover,
+                duration_ms=video.get("duration") or detail.get("duration"),
+                statistics=detail.get("statistics") or {}, media=media)
+
+
 def ffmpeg_exe():
     exe = shutil.which("ffmpeg")
     if exe:
@@ -543,57 +602,53 @@ class Downloader:
 
     # ---------------- 保存 ----------------
 
-    def save(self, detail, aweme_id):
-        author = (detail.get("author") or {}).get("nickname") or "douyin"
-        desc = detail.get("desc") or ""
-        title = safe_name(desc or f"作品{aweme_id}")
-        folder = self.out_root / f"{safe_name(author, 20)}_{title}"
-        folder = self._avoid_collision(folder, aweme_id)
+    def save(self, detail, aweme_id, selected_indices=None):
+        preview = extract_preview(detail, aweme_id)
+        selected = None if selected_indices is None else set(selected_indices)
+        if preview["type"] == "album" and selected is not None and not any(
+                m["index"] in selected for m in preview["media"]):
+            raise ValueError("未选择有效的图片")
+        folder = self._avoid_collision(self.out_root / preview["work_stem"], aweme_id)
         folder.mkdir(parents=True, exist_ok=True)
+        existing = set(folder.iterdir())
+        if selected is None or preview["type"] == "video":
+            self._save_cover(preview["cover_url"], folder)
 
-        self._save_cover(detail, folder)
-
-        if detail.get("images"):
-            folder, saved = self._save_album(detail, folder, title)
-            kind = "album"
+        if preview["type"] == "album":
+            saved = self._save_album(preview["media"], folder, selected)
         else:
-            folder, saved = self._save_video(detail, folder, title)
-            kind = "video"
+            saved = self._save_video(detail, folder, folder.name)
 
         if saved:
-            self._write_meta(folder, detail)
+            self._write_meta(folder, detail, aweme_id)
 
-        return {
-            "aweme_id": aweme_id,
-            "author": author,
-            "desc": desc,
-            "title": title,
-            "folder": str(folder),
-            "type": kind,
-            "count": saved,
-            "cover": "_cover.jpg" if (folder / "_cover.jpg").exists() else None,
-            "duration_ms": (detail.get("video") or {}).get("duration") or detail.get("duration"),
-            "statistics": detail.get("statistics") or {},
-            "files": self._collect_files(folder),
-        }
+        del preview["media"], preview["cover_url"]
+        return dict(preview, work_stem=folder.name, folder=str(folder), count=saved,
+                    cover="_cover.jpg" if (folder / "_cover.jpg").exists() else None,
+                    files=self._collect_files(folder, existing))
 
     def _avoid_collision(self, folder, aweme_id):
-        """同名不同作品别互相覆盖。"""
-        meta = folder / "_meta.json"
-        if not meta.exists():
-            return folder
-        try:
-            prev = json.loads(meta.read_text(encoding="utf-8")).get("aweme_id")
-        except Exception:
-            return folder
-        if prev and str(prev) != str(aweme_id):
-            return self.out_root / f"{folder.name}_{str(aweme_id)[-6:]}"
-        return folder
+        full = folder.with_name(f"{folder.name.rsplit('_', 1)[0]}_{aweme_id}")
+        for candidate in (folder, full):
+            if candidate.is_symlink():
+                continue
+            if not candidate.exists():
+                return candidate
+            meta = candidate / "_meta.json"
+            if not meta.exists() and candidate.is_dir():
+                return candidate
+            try:
+                prev = json.loads(meta.read_text(encoding="utf-8")).get("aweme_id")
+                if str(prev) == str(aweme_id):
+                    return candidate
+            except (OSError, ValueError, AttributeError):
+                pass
+        return unique_path(full)
 
-    def _collect_files(self, folder):
+    def _collect_files(self, folder, existing=()):
         files = []
         for p in sorted(folder.iterdir()):
-            if not p.is_file() or p.name.startswith(".") or p.suffix == ".part":
+            if p in existing or not p.is_file() or p.name.startswith(".") or p.suffix == ".part":
                 continue
             if p.name in ("_meta.json", "_cover.jpg"):
                 continue
@@ -618,24 +673,13 @@ class Downloader:
             self.on_progress(done, total, label or _label)
         return cb
 
-    def _save_cover(self, detail, folder):
-        """存一张小封面，WebUI 直接显示本地图，不依赖抖音 CDN。"""
-        urls = []
-        video = detail.get("video") or {}
-        for obj in (video.get("cover"), video.get("origin_cover"), detail.get("cover")):
-            if isinstance(obj, dict):
-                urls = obj.get("url_list") or []
-                if urls:
-                    break
-        if not urls and detail.get("images"):
-            first = detail["images"][0]
-            urls = first.get("url_list") or []
-        if not urls:
-            return
-        tmp = folder / "_cover.part"
+    def _save_cover(self, url, folder):
         dst = folder / "_cover.jpg"
+        if not url or dst.exists():
+            return
+        tmp = unique_path(folder / "_cover.part")
         try:
-            http_download(pick_url(urls), tmp, timeout=30, log=lambda *_: None)
+            http_download(url, tmp, timeout=30, log=lambda *_: None)
             if image_is_webp(tmp):
                 try:
                     webp_to_jpg(tmp, dst)
@@ -649,26 +693,27 @@ class Downloader:
             tmp.unlink(missing_ok=True)
 
     # ---------------- 图文 / 动图 ----------------
-    def _save_album(self, detail, folder, title):
-        images = detail["images"]
+    def _save_album(self, images, folder, selected):
         self.log(f"[图文] {len(images)} 张 -> {folder.name}")
         saved = 0
-        for idx, im in enumerate(images, 1):
+        for im in images:
+            idx = im["index"]
+            if selected is not None and idx not in selected:
+                continue
             if self.should_cancel and self.should_cancel():
                 raise Cancelled("已取消")
-            stem = f"{idx:02d}"
-            video = im.get("video") or {}
-            play_urls = best_video_urls(video) if video.get("play_addr") else []
+            stem = f"{folder.name}_{idx:02d}"
+            play_urls = im["video_urls"]
 
             if play_urls:                       # 动图 / live photo
-                mp4 = folder / f"{stem}.mp4"
+                mp4 = unique_path(folder / f"{stem}.mp4")
                 try:
                     size, _ = download_first(play_urls, mp4, log=self.log,
                                              progress=self._progress(f"{stem}.mp4"),
                                              should_cancel=self.should_cancel)
                     line = f"  {stem} 动图 mp4  {human(size)}"
                     if self.args.gif:
-                        gif = folder / f"{stem}.gif"
+                        gif = unique_path(folder / f"{stem}.gif")
                         try:
                             to_gif(str(mp4), str(gif), self.args.width,
                                    self.args.fps, should_cancel=self.should_cancel)
@@ -687,34 +732,35 @@ class Downloader:
                     self.log(f"  {stem} 动图失败: {exc}")
                 continue
 
-            urls = im.get("url_list") or []
+            urls = im["urls"]
             if not urls:
                 self.log(f"  {stem} 无图片地址，跳过")
                 continue
             try:
-                tmp = folder / f"{stem}.part"
+                tmp = unique_path(folder / f"{stem}.part")
                 _, ctype = download_first(urls, tmp, log=self.log,
                                              progress=self._progress(f"{stem}"),
                                              should_cancel=self.should_cancel)
                 ext = IMG_EXT.get(ctype.split(";")[0].strip(), "")
                 note = ""
                 if ext == ".webp" or image_is_webp(tmp):
-                    out = folder / f"{stem}.jpg"
+                    final = unique_path(folder / f"{stem}.jpg")
                     try:
-                        webp_to_jpg(tmp, out, should_cancel=self.should_cancel)
+                        webp_to_jpg(tmp, final, should_cancel=self.should_cancel)
                         tmp.unlink(missing_ok=True)
                         ext, note = ".jpg", "  (webp→jpg)"
                     except Cancelled:
                         raise
                     except Exception as exc:
                         ext = ".webp"
-                        tmp.replace(folder / f"{stem}{ext}")
+                        final = unique_path(folder / f"{stem}{ext}")
+                        tmp.replace(final)
                         note = f"  (转 jpg 失败: {exc})"
                 else:
                     if not ext:
                         ext = ".jpg"
-                    tmp.replace(folder / f"{stem}{ext}")
-                final = folder / f"{stem}{ext}"
+                    final = unique_path(folder / f"{stem}{ext}")
+                    tmp.replace(final)
                 self.log(f"  {stem} 图片 {ext}  {human(final.stat().st_size)}{note}")
                 saved += 1
             except Cancelled:
@@ -722,7 +768,7 @@ class Downloader:
             except Exception as exc:
                 self.log(f"  {stem} 图片失败: {exc}")
 
-        return folder, saved
+        return saved
 
     # ---------------- 视频 ----------------
     def _save_video(self, detail, folder, title):
@@ -731,14 +777,14 @@ class Downloader:
         if not urls:
             raise RuntimeError("没有可用视频地址")
 
-        mp4 = folder / f"{title}.mp4"
+        mp4 = unique_path(folder / f"{title}.mp4")
         size, _ = download_first(urls, mp4, log=self.log,
                                  progress=self._progress(f"{title}.mp4"),
                                  should_cancel=self.should_cancel)
         self.log(f"[视频] {human(size)} -> {mp4.name}")
 
         if self.args.audio:
-            mp3 = folder / f"{title}.mp3"
+            mp3 = unique_path(folder / f"{title}.mp3")
             try:
                 self.log("[音频] 抽取 mp3…")
                 to_mp3(str(mp4), str(mp3), should_cancel=self.should_cancel)
@@ -748,14 +794,14 @@ class Downloader:
             except Exception as exc:
                 self.log(f"[音频] 抽取失败: {exc}")
 
-        return folder, 1
+        return 1
 
-    def _write_meta(self, folder, detail):
+    def _write_meta(self, folder, detail, aweme_id):
         """顺手存一份源数据，方便以后取原图/别的清晰度。"""
         try:
             with open(folder / "_meta.json", "w", encoding="utf-8") as f:
                 json.dump({
-                    "aweme_id": detail.get("aweme_id"),
+                    "aweme_id": aweme_id,
                     "desc": detail.get("desc"),
                     "author": (detail.get("author") or {}).get("nickname"),
                     "create_time": detail.get("create_time"),

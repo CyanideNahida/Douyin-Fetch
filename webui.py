@@ -24,7 +24,9 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 import webbrowser
 from collections import deque
@@ -34,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / "webui"
 DEFAULT_OUT = ROOT / "douyin_dl"
-VERSION = "2.0"
+VERSION = "1.1.0"
 
 sys.path.insert(0, str(ROOT))
 import dy_downloader as dy  # noqa: E402
@@ -103,6 +105,8 @@ class Job:
         self.created = now()
         self.started = None
         self.finished = None
+        self.details = {}
+        self.indices = None
         self.results = []
         self.errors = []
         self.item_states = ["queued"] * len(items)
@@ -263,6 +267,7 @@ class Runner:
                 traceback.print_exc()
             finally:
                 WORK_QUEUE.task_done()
+                del job
 
     def execute(self, job):
         job.status = "running"
@@ -276,18 +281,22 @@ class Runner:
         if not out_dir.is_absolute():
             out_dir = ROOT / out_dir
         out_dir = out_dir.resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        job.out_root = str(out_dir)
-        job.folder = str(out_dir)
-
-        log(f"[任务] {total} 条链接，输出目录: {out_dir}")
+        if job.kind == "parse":
+            log(f"[解析预览] {total} 条链接")
+        else:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            job.out_root = job.folder = str(out_dir)
+            log(f"[任务] {total} 条链接，输出目录: {out_dir}")
+        cached = job.details if job.kind == "download" and job.details else None
+        if cached:
+            job.details = {}  # 仅在下载执行期间保留源数据
         cookies = opts.cookies or None
         if cookies and not Path(cookies).exists():
             log(f"[cookie] 文件不存在，忽略: {cookies}")
             cookies = None
 
         try:
-            fetcher = self.get_fetcher(opts.show, cookies)
+            fetcher = None if cached else self.get_fetcher(opts.show, cookies)
         except Exception as exc:
             job.status = "error"
             job.finished = now()
@@ -302,6 +311,8 @@ class Runner:
             BUS.emit(job.id, "item", {"index": idx, "state": "running"})
             job.item_states[idx] = "running"
             log(f"--- 第 {idx + 1}/{total} 条 ---")
+            if fetcher is not None:
+                fetcher.preview_only = job.kind == "parse"
             downloader = dy.Downloader(
                 fetcher, out_dir, opts, log=log,
                 on_progress=lambda done, tot, label, i=idx: self._progress(
@@ -309,7 +320,18 @@ class Runner:
                 should_cancel=job.cancel_event.is_set,
             )
             try:
-                res = downloader.handle(item)
+                if job.kind == "parse":
+                    aid = fetcher.resolve_aweme_id(item)
+                    if not aid:
+                        raise ValueError("链接里找不到作品 id")
+                    aid = str(aid)
+                    detail = fetcher.get_detail(aid)
+                    res = dy.extract_preview(detail, aid)
+                    job.details[aid] = detail
+                elif cached:
+                    res = downloader.save(cached[item], item, job.indices)
+                else:
+                    res = downloader.handle(item)
             except dy.Cancelled:
                 job.item_states[idx] = "cancelled"
                 BUS.emit(job.id, "item", {"index": idx, "state": "cancelled"})
@@ -326,22 +348,20 @@ class Runner:
                    "Browser has been closed" in msg:
                     self.close_fetcher()
                     try:
-                        fetcher = self.get_fetcher(opts.show, cookies)
+                        fetcher = None if cached else self.get_fetcher(opts.show, cookies)
                     except Exception:
                         job.status = "error"
                         break
                 continue
 
-            try:
-                res["rel_dir"] = os.path.relpath(res["folder"], job.out_root).replace("\\", "/")
-            except Exception:
-                res["rel_dir"] = ""
+            if job.kind != "parse":
+                job.folder = res["folder"]
+                res["rel_dir"] = Path(job.folder).relative_to(job.out_root).as_posix()
             job.results.append(res)
-            job.folder = res["folder"]
             job.item_states[idx] = "ok"
             BUS.emit(job.id, "result", {"index": idx, "result": res})
             BUS.emit(job.id, "item", {"index": idx, "state": "ok"})
-            log(f"完成：{res['count']} 个文件")
+            log("预览就绪" if job.kind == "parse" else f"完成：{res['count']} 个文件")
 
         if job.cancel_event.is_set():
             job.status = "cancelled"
@@ -434,6 +454,35 @@ def open_path(path: str, select: bool = False):
         subprocess.Popen(["xdg-open", path])
 
 
+# 只允许抖音及其媒体 CDN，重定向也逐跳检查。
+MEDIA_DOMAINS = ("douyin.com", "douyinvod.com", "douyinpic.com", "douyinstatic.com",
+                 "byteimg.com", "bytecdn.cn", "bytedance.com", "ibytedtos.com",
+                 "zjcdn.com", "amemv.com", "snssdk.com", "ixigua.com")
+
+
+def media_url_allowed(url):
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    host = parts.netloc.lower()
+    return (parts.scheme in ("http", "https")
+            and re.fullmatch(r"[a-z0-9.-]+", host)
+            and any(host == domain or host.endswith("." + domain) for domain in MEDIA_DOMAINS))
+
+
+class MediaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not media_url_allowed(newurl):
+            raise urllib.error.URLError("不允许的媒体跳转")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+MEDIA_OPENER = urllib.request.build_opener(MediaRedirect())
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     server_version = "DouyinDownloader/" + VERSION
@@ -484,6 +533,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static("index.html")
             if path.startswith("/static/"):
                 return self._static(path[len("/static/"):])
+            if path == "/api/proxy":
+                return self._proxy(urllib.parse.parse_qs(parsed.query, keep_blank_values=True))
             if path == "/api/env":
                 return self._json({"ok": True, "env": env_info()})
             if path == "/api/jobs":
@@ -520,9 +571,14 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         body = self._body()
+        if not isinstance(body, dict):
+            return self._error("请求内容无效")
         try:
-            if path == "/api/jobs":
-                return self._create_job(body)
+            if path in ("/api/jobs", "/api/parse"):
+                return self._create_job(body, "parse" if path == "/api/parse" else "download")
+            m = re.fullmatch(r"/api/jobs/([0-9a-f]+)/download", path)
+            if m:
+                return self._download(m.group(1), body)
             m = re.match(r"^/api/jobs/([0-9a-f]+)/cancel$", path)
             if m:
                 return self._cancel(m.group(1))
@@ -570,23 +626,117 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, data, ctype)
 
     # ---------- 任务接口 ----------
-    def _create_job(self, body):
+    def _proxy(self, qs):
+        if set(qs) != {"job_id", "aweme_id", "role", "index", "stream"} or any(
+                len(v) != 1 for v in qs.values()):
+            return self._error("预览参数无效")
+        args = {k: v[0] for k, v in qs.items()}
+        job = STORE.get(args["job_id"])
+        aid = args["aweme_id"]
+        if not job or job.kind != "parse" or aid not in job.details:
+            return self._error("预览不存在", 404)
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", args["index"]):
+            return self._error("序号无效")
+        media = dy.extract_preview(job.details[aid], aid)["media"]
+        index = int(args["index"])
+        if index > len(media):
+            return self._error("序号越界")
+        item = media[index - 1]
+        key = args["role"], args["stream"]
+        if key == ("cover", "image"):
+            urls = [item["cover_url"]]
+        elif key == ("media", "video"):
+            urls = item["urls"] if item["kind"] == "video" else item["video_urls"]
+        elif key == ("media", "image") and item["kind"] != "video":
+            urls = item["urls"]
+        else:
+            return self._error("媒体类型无效")
+
+        headers = dy.HEADERS.copy()
+        if "Range" in self.headers:
+            headers["Range"] = self.headers["Range"]
+        candidates = [url for url in urls if media_url_allowed(url)]
+        if not candidates:
+            return self._error("无可用媒体", 404)
+        for url in candidates:
+            try:
+                response = MEDIA_OPENER.open(urllib.request.Request(url, headers=headers), timeout=20)
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if exc.code == 416:
+                    return self._send(416, b"", extra={"Content-Range": exc.headers.get("Content-Range", "bytes */*")})
+                continue
+            except OSError:
+                continue
+            with response:
+                if response.status not in (200, 206):
+                    continue
+                mime = response.headers.get("Content-Type", "").split(";")[0].lower()
+                if mime not in ("image/jpeg", "image/webp", "image/png", "image/gif",
+                                "image/avif", "video/mp4", "video/webm"):
+                    mime = "video/mp4" if args["stream"] == "video" else "application/octet-stream"
+                self.send_response(response.status)
+                self.send_header("Content-Type", mime)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                for name in ("Content-Length", "Content-Range", "Accept-Ranges"):
+                    if name in response.headers:
+                        self.send_header(name, response.headers[name])
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                try:
+                    shutil.copyfileobj(response, self.wfile, 65536)
+                except OSError:
+                    pass  # 浏览器关闭预览或切换播放位置
+                return
+        return self._error("媒体请求失败，请重新解析", 502)
+
+    def _download(self, job_id, body):
+        source = STORE.get(job_id)
+        if not source or source.kind != "parse":
+            return self._error("解析任务不存在", 404)
+        ids = [str(body["aweme_id"])] if "aweme_id" in body else list(source.details)
+        if not ids or any(aid not in source.details for aid in ids):
+            return self._error("未找到已解析作品", 404)
+        indices = body.get("indices")
+        if indices is not None:
+            limit = min(len(source.details[aid].get("images") or []) or 1 for aid in ids)
+            if not isinstance(indices, list) or not indices or any(
+                    type(i) is not int or not 1 <= i <= limit for i in indices):
+                return self._error("请选择有效的序号")
+        options = body.get("options", {})
+        if not isinstance(options, dict):
+            return self._error("下载选项无效")
+        if "out" in options and not options["out"]:
+            options["out"] = str(DEFAULT_OUT)
+        job = Job(ids, {**source.options, **options})
+        job.details = {aid: source.details[aid] for aid in ids}
+        job.indices = indices
+        return self._enqueue(job)
+
+    def _create_job(self, body, kind="download"):
         text = str(body.get("text") or "")
         items = dy.split_items(text)
         if not items:
             return self._error("没识别到链接或作品 id")
         opts = body.get("options") or {}
+        if not isinstance(opts, dict):
+            return self._error("选项无效")
         out = str(opts.get("out") or opts.get("out_dir") or "").strip()
         opts["out"] = out or str(DEFAULT_OUT)
         opts.pop("out_dir", None)
         cookie = str(opts.get("cookies") or "").strip()
         opts["cookies"] = cookie or None
 
-        job = Job(items, opts)
+        return self._enqueue(Job(items, opts, kind))
+
+    def _enqueue(self, job):
         STORE.add(job)
+        summary = job.summary()
+        BUS.emit(job.id, "job_created", {"job_summary": summary})
         WORK_QUEUE.put(job)
-        BUS.emit(job.id, "job_created", {"job_summary": job.summary()})
-        return self._json({"ok": True, "job": job.summary()})
+        return self._json({"ok": True, "job": summary})
 
     def _cancel(self, job_id):
         job = STORE.get(job_id)
@@ -763,7 +913,6 @@ def main():
     args = ap.parse_args()
 
     WEB_DIR.mkdir(parents=True, exist_ok=True)
-    DEFAULT_OUT.mkdir(parents=True, exist_ok=True)
 
     port = pick_port(args.host, args.port)
     server = ThreadingHTTPServer((args.host, port), Handler)

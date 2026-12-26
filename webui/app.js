@@ -21,6 +21,7 @@
     optFps: $("optFps"),
     outDir: $("outDir"),
     cookies: $("cookies"),
+    parseBtn: $("parseBtn"),
     startBtn: $("startBtn"),
     queueHint: $("queueHint"),
     jobs: $("jobs"),
@@ -216,7 +217,7 @@
     const count = detectItems().length;
     el.detect.textContent = count ? `识别到 ${count} 条` : "识别到 0 条";
     el.detect.style.opacity = count ? "1" : "0.55";
-    el.startBtn.disabled = count === 0 || S.starting;
+    el.parseBtn.disabled = el.startBtn.disabled = count === 0 || S.starting;
   }
 
   // ---------------------------------------------------------------- 任务卡片
@@ -237,6 +238,7 @@
       : items.map(() => "queued");
     return {
       id: data.id,
+      kind: data.kind,
       items,
       item_states: itemStates,
       item_errors: data.item_errors || {},
@@ -276,12 +278,16 @@
       onclick: () => deleteJob(job),
     });
 
+    const allBtn = h("button", {
+      class: "btn tiny", text: "全部下载", hidden: true,
+      onclick: () => saveParsed(job, {}, allBtn),
+    });
     const top = h("div", { class: "job-top" },
       pill,
       h("span", { class: "job-name", text: name, title: job.items.join("\n") }),
       h("span", { class: "job-time", text: fmtTime(job.created) }),
       h("span", { class: "spacer" }),
-      cancelBtn, openBtn, delBtn,
+      allBtn, cancelBtn, openBtn, delBtn,
     );
 
     const barInner = h("i");
@@ -315,7 +321,7 @@
 
     job.ui = {
       card, pill, pillText, name, time: top.querySelector(".job-time"),
-      cancelBtn, openBtn, delBtn, bar, barInner, barText,
+      allBtn, cancelBtn, openBtn, delBtn, bar, barInner, barText,
       itemsBox, rows, logBox, logSum, logLines, results,
     };
     return card;
@@ -325,7 +331,9 @@
     const ui = job.ui;
     if (!ui) return;
     ui.pill.className = `pill ${job.status}`;
-    ui.pillText.textContent = STATUS_TEXT[job.status] || job.status;
+    const parse = job.kind === "parse";
+    ui.allBtn.hidden = !(parse && job.results.length > 1 && ["done", "cancelled"].includes(job.status));
+    ui.pillText.textContent = parse && job.status === "running" ? "解析中" : STATUS_TEXT[job.status] || job.status;
     ui.card.classList.toggle("running", job.status === "running");
 
     const active = job.status === "queued" || job.status === "running";
@@ -429,7 +437,79 @@
     return bits.join(" · ");
   }
 
+  async function saveParsed(job, selection, button) {
+    button.disabled = true;
+    try {
+      const data = await apiJson(`/api/jobs/${job.id}/download`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...selection, options: collectOptions() }),
+      });
+      addJob(data.job);
+      toast("已加入下载队列");
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function buildPreviewCard(job, res) {
+    const album = res.type === "album";
+    const grid = h("div", { class: album ? "preview-grid" : "preview-video" });
+    const checks = [];
+    const save = h("button", {
+      class: "btn primary small", text: album ? "下载所选" : "保存到本地",
+      onclick: () => {
+        const selection = { aweme_id: res.aweme_id };
+        if (album) selection.indices = checks.filter(c => c.checked).map(c => Number(c.value));
+        saveParsed(job, selection, save);
+      },
+    });
+    const update = () => {
+      const count = checks.filter(c => c.checked).length;
+      save.disabled = !count;
+      save.textContent = `下载所选 (${count}/${checks.length})`;
+    };
+    for (const item of res.media) {
+      const video = item.kind !== "image";
+      const proxy = (role, stream) => "/api/proxy?" + new URLSearchParams({
+        job_id: job.id, aweme_id: res.aweme_id, role, index: item.index, stream,
+      });
+      const thumb = h("button", {
+        class: "preview-thumb", title: "预览 " + item.filename,
+        onclick: () => openPreview(job, null, item.filename, null,
+          { url: proxy("media", video ? "video" : "image"), video }),
+      }, item.cover_url && h("img", { loading: "lazy", src: proxy("cover", "image"), alt: item.filename }),
+      video && h("span", { text: album ? "▶ 动图" : "▶ 播放" }));
+      const tile = h("div", null, thumb);
+      if (album) {
+        const check = h("input", { type: "checkbox", checked: true, value: item.index, onchange: update });
+        checks.push(check);
+        tile.append(h("label", null, check, String(item.index).padStart(2, "0")));
+      }
+      grid.append(tile);
+    }
+    const actions = h("div", { class: "btn-row" });
+    if (album) {
+      for (const checked of [true, false]) {
+        actions.append(h("button", {
+          class: "btn tiny ghost", text: checked ? "全选" : "取消全选",
+          onclick: () => {
+            checks.forEach(c => { c.checked = checked; });
+            update();
+          },
+        }));
+      }
+      update();
+    }
+    actions.append(save);
+    return h("section", { class: "result preview-card" },
+      h("div", { class: "rtitle", text: res.desc || res.title, title: res.desc }),
+      h("div", { class: "rsub", text: resultSubtitle(res) }), grid, actions);
+  }
+
   function buildResultCard(job, res) {
+    if (job.kind === "parse") return buildPreviewCard(job, res);
     const rel = (res.rel_dir || "").replace(/^\/+|\/+$/g, "");
     const join = (name) => (rel ? `${rel}/${name}` : name);
     const files = Array.isArray(res.files) ? res.files : [];
@@ -486,7 +566,10 @@
       && (r.folder || "") === (res.folder || ""));
     if (dup) return;
     job.results.push(res);
-    if (job.ui) job.ui.results.append(buildResultCard(job, res));
+    if (job.ui) {
+      job.ui.results.append(buildResultCard(job, res));
+      updateStatusUI(job);
+    }
   }
 
   function renderCard(job, prepend) {
@@ -538,7 +621,7 @@
 
   // ---------------------------------------------------------------- 操作
 
-  async function startJob() {
+  async function startJob(parse = true) {
     if (S.starting) return;
     const items = detectItems();
     if (!items.length) {
@@ -549,11 +632,12 @@
     const options = collectOptions();
 
     S.starting = true;
-    el.startBtn.disabled = true;
-    const oldText = el.startBtn.textContent;
-    el.startBtn.textContent = "正在创建…";
+    refreshDetect();
+    const button = parse ? el.parseBtn : el.startBtn;
+    const oldText = button.textContent;
+    button.textContent = "正在创建…";
     try {
-      const data = await apiJson("/api/jobs", {
+      const data = await apiJson(parse ? "/api/parse" : "/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: el.links.value, options }),
@@ -563,12 +647,12 @@
       refreshDetect();
       const card = $(`job-${data.job.id}`);
       if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
-      toast(`已开始下载 ${data.job.items.length} 条`);
+      toast(`已开始${parse ? "解析" : "下载"} ${data.job.items.length} 条`);
     } catch (err) {
       toast(err.message || "创建任务失败", true);
     } finally {
       S.starting = false;
-      el.startBtn.textContent = oldText;
+      button.textContent = oldText;
       refreshDetect();
     }
   }
@@ -628,9 +712,9 @@
     return "image";
   }
 
-  function openPreview(job, relPath, name, file) {
-    const url = fileUrl(job.id, relPath);
-    const kind = mediaKind(name);
+  function openPreview(job, relPath, name, file, remote) {
+    const url = remote ? remote.url : fileUrl(job.id, relPath);
+    const kind = remote ? (remote.video ? "video" : "image") : mediaKind(name);
 
     let media;
     if (kind === "video") media = h("video", { src: url, controls: true, playsinline: true });
@@ -645,7 +729,8 @@
     if (relPath) meta.push(relPath);
     el.modalMeta.textContent = meta.join(" · ");
 
-    el.modalActions.replaceChildren(
+    if (remote) el.modalActions.replaceChildren();
+    else el.modalActions.replaceChildren(
       h("button", {
         class: "btn small", text: "下载",
         onclick: () => {
@@ -945,7 +1030,8 @@
 
     el.links.addEventListener("input", refreshDetect);
 
-    el.startBtn.addEventListener("click", startJob);
+    el.parseBtn.addEventListener("click", () => startJob());
+    el.startBtn.addEventListener("click", () => startJob(false));
     el.links.addEventListener("keydown", (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         event.preventDefault();
