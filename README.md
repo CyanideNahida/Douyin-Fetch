@@ -1,11 +1,11 @@
-# 抖音下载器 · Douyin Downloader
+# Douyin-Fetch · 抖音本地桌面抓流器
 
 Windows 64 位桌面应用，支持视频、图集、实况动图、音频和高清封面。先预览再勾选，也可以直接批量保存。
 
 ## 快速开始
 
-1. 下载 `DouyinDownloader-v1.1.0-win64.zip`，将整个压缩包解压到可写目录。请保留 `_internal` 及其内容。
-2. 双击 `DouyinDownloader/DouyinDownloader.exe`。无需安装 Python。窗口使用 Microsoft Edge WebView2 运行时，作品解析需要本机 Chrome。转 GIF、抽取 MP3 或将 WebP 转为 JPG 时还需将 `ffmpeg` 加入 PATH。
+1. 下载 `DouyinFetch-v1.1.0-win64.zip`，将整个压缩包解压到可写目录。请保留 `_internal` 及其内容。
+2. 双击 `DouyinFetch/DouyinFetch.exe`。无需安装 Python。窗口使用 Microsoft Edge WebView2 运行时，作品解析需要本机 Chrome。转 GIF、抽取 MP3 或将 WebP 转为 JPG 时还需将 `ffmpeg` 加入 PATH。
 3. 默认下载到 EXE 同级的 `douyin_dl`。点击「浏览」可选择输出文件夹或可选的 `cookies.txt` 文件。关闭窗口会停止服务并取消未完成的下载。
 
 ## 使用流程
@@ -114,7 +114,7 @@ python scripts/package.py
 使用以下命令捕获无控制台程序的自检 JSON 和退出状态。
 
 ```powershell
-python -c "import subprocess; p=subprocess.run([r'dist\DouyinDownloader\DouyinDownloader.exe','--smoke-test'],capture_output=True); print(p.stdout.decode()); raise SystemExit(p.returncode)"
+python -c "import subprocess; p=subprocess.run([r'dist\DouyinFetch\DouyinFetch.exe','--smoke-test'],capture_output=True); print(p.stdout.decode()); raise SystemExit(p.returncode)"
 ```
 
 ## 免责声明与许可

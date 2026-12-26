@@ -24,7 +24,7 @@ def release_version():
 
 def package(output_dir=ROOT / "dist"):
     output_dir.mkdir(parents=True, exist_ok=True)
-    target = output_dir / f"douyin-downloader-v{release_version()}.zip"
+    target = output_dir / f"douyin-fetch-v{release_version()}.zip"
     with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
         for name in FILES:
             source = ROOT / name

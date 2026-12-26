@@ -113,7 +113,7 @@ def main(argv=None):
     with running_app() as url:
         bridge = DesktopBridge()
         bridge._window = webview.create_window(
-            f"抖音下载器 v{webui.VERSION}", url, js_api=bridge, width=1120, height=780,
+            f"Douyin-Fetch v{webui.VERSION}", url, js_api=bridge, width=1120, height=780,
             min_size=(860, 620), background_color="#070c16")
         webview.start(gui="edgechromium")
     return 0

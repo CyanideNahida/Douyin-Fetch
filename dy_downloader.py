@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-抖音下载器 —— 给链接直出：视频 / 音频 / 图片 / 动图 GIF
+Douyin-Fetch —— 给链接直出：视频 / 音频 / 图片 / 动图 GIF / 高清封面
 
 图形界面（推荐）:
     python webui.py                 # 打开 http://127.0.0.1:8848
@@ -889,7 +889,7 @@ def download_all(items, out_root, opts, fetcher, log=log,
 
 def build_parser():
     p = argparse.ArgumentParser(
-        description="抖音下载器：给链接直出，视频 / 音频 / 图片 / 动图 GIF",
+        description="Douyin-Fetch：给链接直出，视频 / 音频 / 图片 / 动图 GIF / 高清封面",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("urls", nargs="*", help="作品链接（可多个）")
@@ -914,7 +914,7 @@ def main():
     urls = list(args.urls)
 
     if not urls:
-        log("== 抖音下载器 == 粘贴链接回车，空行/q 退出\n")
+        log("== Douyin-Fetch == 粘贴链接回车，空行/q 退出\n")
         while True:
             try:
                 line = input("链接> ").strip()

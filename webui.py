@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-抖音下载器 WebUI —— 本地网页界面，零额外依赖（只用 Python 标准库）。
+Douyin-Fetch 本地服务 —— 零额外后端依赖（只用 Python 标准库）。
 
 启动:
     python webui.py                # 打开 http://127.0.0.1:8848
@@ -583,7 +583,7 @@ MEDIA_OPENER = urllib.request.build_opener(MediaRedirect())
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
-    server_version = "DouyinDownloader/" + VERSION
+    server_version = "DouyinFetch/" + VERSION
 
     # ---------- 工具 ----------
     def log_message(self, fmt, *args):
@@ -1090,7 +1090,7 @@ def pick_port(host, start, tries=20):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="抖音下载器 WebUI")
+    ap = argparse.ArgumentParser(description="Douyin-Fetch 本地服务")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8848)
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
@@ -1105,7 +1105,7 @@ def main():
     RUNNER.start()
     url = f"http://{args.host}:{port}"
     print("=" * 52)
-    print("  抖音下载器 WebUI 已启动")
+    print("  Douyin-Fetch 本地服务已启动")
     print(f"  地址: {url}")
     print("  关掉这个窗口 / Ctrl+C 即可停止")
     print("=" * 52, flush=True)

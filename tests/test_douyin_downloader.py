@@ -202,7 +202,7 @@ class Files(OfflineTest):
 
     def test_package(self):
         path = package(self.root)
-        self.assertEqual(path.name, f"douyin-downloader-v{web.VERSION}.zip")
+        self.assertEqual(path.name, f"douyin-fetch-v{web.VERSION}.zip")
         with zipfile.ZipFile(path) as archive:
             self.assertIsNone(archive.testzip())
             self.assertFalse({"history.db", "history.db-wal", "history.db-shm",
@@ -218,7 +218,7 @@ class Desktop(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             app = Path(temp).resolve()
             bundle = app / "_internal"
-            with patch.object(sys, "executable", str(app / "DouyinDownloader.exe")), \
+            with patch.object(sys, "executable", str(app / "DouyinFetch.exe")), \
                     patch.object(sys, "frozen", True, create=True), \
                     patch.object(sys, "_MEIPASS", str(bundle), create=True):
                 self.assertEqual(web.app_paths(), (app, bundle / "webui", app / "douyin_dl"))
@@ -279,7 +279,7 @@ class Desktop(unittest.TestCase):
             self.assertEqual(desktop.main([]), 0)
             browser.assert_not_called()
         title, url = view.create_window.call_args.args
-        self.assertEqual(title, f"抖音下载器 v{web.VERSION}")
+        self.assertEqual(title, f"Douyin-Fetch v{web.VERSION}")
         self.assertTrue(url.startswith("http://127.0.0.1:"))
         opts = view.create_window.call_args.kwargs
         self.assertEqual((opts["width"], opts["height"], opts["min_size"]), (1120, 780, (860, 620)))

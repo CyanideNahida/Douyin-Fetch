@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from package import ROOT, release_version
 
-NAME = "DouyinDownloader"
+NAME = "DouyinFetch"
 
 
 def build():
