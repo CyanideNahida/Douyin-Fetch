@@ -13,6 +13,8 @@
 
 常用选项:
     -o, --out DIR      输出根目录（默认 ./douyin_dl）
+    --cover            同时保存作品封面
+    --cover-only       只保存作品封面
     --audio            视频作品额外抽一条 mp3
     --no-gif           动图只留 mp4，不转 gif
     --width N          gif 宽度，默认 400
@@ -471,7 +473,7 @@ def extract_preview(detail, aweme_id):
     video = detail.get("video") or {}
     images = detail.get("images") or []
     cover = None
-    for obj in (video.get("cover"), video.get("origin_cover"), detail.get("cover")):
+    for obj in (video.get("origin_cover"), video.get("cover"), detail.get("cover")):
         if isinstance(obj, dict) and obj.get("url_list"):
             cover = pick_url(obj["url_list"])
             break
@@ -484,7 +486,8 @@ def extract_preview(detail, aweme_id):
         if isinstance(thumbs, dict):
             thumbs = thumbs.get("url_list") or []
         thumb = pick_url(thumbs if isinstance(thumbs, list) else []) or pick_url(urls)
-        cover = cover or thumb
+        if idx == 1 and not cover:
+            cover = pick_url(urls) or thumb
         media.append(dict(index=idx, kind="live" if play else "image",
                           urls=urls, video_urls=play, cover_url=thumb,
                           filename=f"{stem}_{idx:02d}.{'gif' if play else 'jpg'}"))
@@ -492,7 +495,8 @@ def extract_preview(detail, aweme_id):
         media.append(dict(index=1, kind="video", urls=best_video_urls(video),
                           cover_url=cover, filename=f"{stem}.mp4"))
     return dict(aweme_id=str(aweme_id), author=author, desc=desc, title=title,
-                work_stem=stem, type="album" if images else "video", cover_url=cover,
+                work_stem=stem, cover_filename=f"{stem}_cover.jpg",
+                type="album" if images else "video", cover_url=cover,
                 duration_ms=video.get("duration") or detail.get("duration"),
                 statistics=detail.get("statistics") or {}, media=media)
 
@@ -560,7 +564,7 @@ def webp_to_jpg(src, dst, should_cancel=None):
 def normalize_options(opts=None):
     """把 dict / Namespace / None 统一成带默认值的 Namespace。"""
     defaults = dict(audio=False, gif=True, width=400, fps=12, keep_mp4=True,
-                    show=False, cookies=None, out="douyin_dl")
+                    cover=False, cover_only=False, show=False, cookies=None, out="douyin_dl")
     if opts is None:
         data = {}
     elif isinstance(opts, dict):
@@ -602,29 +606,50 @@ class Downloader:
 
     # ---------------- 保存 ----------------
 
-    def save(self, detail, aweme_id, selected_indices=None):
+    def save(self, detail, aweme_id, selected_indices=None, cover_only=False):
         preview = extract_preview(detail, aweme_id)
-        selected = None if selected_indices is None else set(selected_indices)
+        cover_only = cover_only or self.args.cover_only
+        if cover_only and not preview["cover_url"]:
+            raise ValueError("该作品没有可用的封面地址")
+        selected = None if cover_only or selected_indices is None else set(selected_indices)
         if preview["type"] == "album" and selected is not None and not any(
                 m["index"] in selected for m in preview["media"]):
             raise ValueError("未选择有效的图片")
         folder = self._avoid_collision(self.out_root / preview["work_stem"], aweme_id)
         folder.mkdir(parents=True, exist_ok=True)
         existing = set(folder.iterdir())
-        if selected is None or preview["type"] == "video":
-            self._save_cover(preview["cover_url"], folder)
+        public = cover_only or self.args.cover
+        cover = None
+        if public or selected is None or preview["type"] == "video":
+            try:
+                url = preview["cover_url"]
+                if not public:
+                    thumbnail = (detail.get("video") or {}).get("cover")
+                    if isinstance(thumbnail, dict):
+                        url = pick_url(thumbnail.get("url_list")) or url
+                cover = self._save_cover(url, folder, public)
+            except Cancelled:
+                raise
+            except Exception as exc:
+                if cover_only:
+                    raise RuntimeError(f"保存封面失败: {exc}") from exc
+                self.log(f"跳过封面: {exc}")
+        elif (folder / "_cover.jpg").is_file():
+            cover = "_cover.jpg"
 
-        if preview["type"] == "album":
-            saved = self._save_album(preview["media"], folder, selected)
-        else:
-            saved = self._save_video(detail, folder, folder.name)
+        saved = int(public and bool(cover))
+        if not cover_only:
+            if preview["type"] == "album":
+                saved += self._save_album(preview["media"], folder, selected)
+            else:
+                saved += self._save_video(detail, folder, folder.name)
 
         if saved:
             self._write_meta(folder, detail, aweme_id)
 
         del preview["media"], preview["cover_url"]
         return dict(preview, work_stem=folder.name, folder=str(folder), count=saved,
-                    cover="_cover.jpg" if (folder / "_cover.jpg").exists() else None,
+                    cover=cover, cover_filename=cover if public else f"{folder.name}_cover.jpg",
                     files=self._collect_files(folder, existing))
 
     def _avoid_collision(self, folder, aweme_id):
@@ -673,22 +698,34 @@ class Downloader:
             self.on_progress(done, total, label or _label)
         return cb
 
-    def _save_cover(self, url, folder):
-        dst = folder / "_cover.jpg"
-        if not url or dst.exists():
-            return
+    def _save_cover(self, url, folder, public):
+        dst = unique_path(folder / f"{folder.name}_cover.jpg") if public else folder / "_cover.jpg"
+        if not public and dst.is_file():
+            return dst.name
+        if not url:
+            if public:
+                raise ValueError("该作品没有可用的封面地址")
+            return None
         tmp = unique_path(folder / "_cover.part")
         try:
-            http_download(url, tmp, timeout=30, log=lambda *_: None)
-            if image_is_webp(tmp):
+            _, mime = http_download(url, tmp, timeout=30, log=lambda *_: None,
+                                    should_cancel=self.should_cancel)
+            mime = mime.partition(";")[0].strip().lower()
+            if image_is_webp(tmp) or (mime.startswith("image/") and mime not in ("image/jpeg", "image/jpg")):
                 try:
-                    webp_to_jpg(tmp, dst)
+                    webp_to_jpg(tmp, dst, should_cancel=self.should_cancel)
+                except Cancelled:
+                    raise
                 except Exception:
-                    tmp.replace(dst)        # 转不了也留一张能显示的
+                    if public:
+                        raise
+                    tmp.replace(dst)  # 内部缩略图允许浏览器直接解码原格式
             else:
                 tmp.replace(dst)
+            return dst.name
         except Exception:
-            (folder / "_cover.jpg").unlink(missing_ok=True)
+            dst.unlink(missing_ok=True)
+            raise
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -846,6 +883,8 @@ def build_parser():
     )
     p.add_argument("urls", nargs="*", help="作品链接（可多个）")
     p.add_argument("-o", "--out", default="douyin_dl", help="输出根目录")
+    p.add_argument("--cover", action="store_true", help="同时保存作品封面 JPG")
+    p.add_argument("--cover-only", action="store_true", help="只保存作品封面 JPG")
     p.add_argument("--audio", action="store_true", help="视频额外抽 mp3")
     p.add_argument("--no-gif", dest="gif", action="store_false", help="动图不转 gif")
     p.add_argument("--width", type=int, default=400, help="gif 宽度（默认 400）")
@@ -889,6 +928,7 @@ def main():
     ok = fail = 0
     with sync_playwright() as p:
         fetcher = Fetcher(p, headless=not args.show, cookie_file=args.cookies)
+        fetcher.preview_only = args.cover_only
         try:
             for item in items:
                 try:

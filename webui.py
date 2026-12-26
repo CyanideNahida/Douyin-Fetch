@@ -36,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / "webui"
 DEFAULT_OUT = ROOT / "douyin_dl"
-VERSION = "1.1.0"
+VERSION = "1.0.1"
 
 sys.path.insert(0, str(ROOT))
 import dy_downloader as dy  # noqa: E402
@@ -312,7 +312,7 @@ class Runner:
             job.item_states[idx] = "running"
             log(f"--- 第 {idx + 1}/{total} 条 ---")
             if fetcher is not None:
-                fetcher.preview_only = job.kind == "parse"
+                fetcher.preview_only = job.kind == "parse" or opts.cover_only
             downloader = dy.Downloader(
                 fetcher, out_dir, opts, log=log,
                 on_progress=lambda done, tot, label, i=idx: self._progress(
@@ -627,24 +627,29 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 任务接口 ----------
     def _proxy(self, qs):
-        if set(qs) != {"job_id", "aweme_id", "role", "index", "stream"} or any(
+        required = {"job_id", "aweme_id", "role", "index", "stream"}
+        if set(qs) - {"download"} != required or any(
                 len(v) != 1 for v in qs.values()):
             return self._error("预览参数无效")
         args = {k: v[0] for k, v in qs.items()}
+        download = "download" in args
+        if download and (args["download"] != "1" or args["role"] != "cover"):
+            return self._error("封面下载参数无效")
         job = STORE.get(args["job_id"])
         aid = args["aweme_id"]
         if not job or job.kind != "parse" or aid not in job.details:
             return self._error("预览不存在", 404)
         if not re.fullmatch(r"[1-9][0-9]{0,5}", args["index"]):
             return self._error("序号无效")
-        media = dy.extract_preview(job.details[aid], aid)["media"]
+        preview = dy.extract_preview(job.details[aid], aid)
+        media = preview["media"]
         index = int(args["index"])
         if index > len(media):
             return self._error("序号越界")
         item = media[index - 1]
         key = args["role"], args["stream"]
         if key == ("cover", "image"):
-            urls = [item["cover_url"]]
+            urls = [preview["cover_url"] if download else item["cover_url"]]
         elif key == ("media", "video"):
             urls = item["urls"] if item["kind"] == "video" else item["video_urls"]
         elif key == ("media", "image") and item["kind"] != "video":
@@ -679,6 +684,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", mime)
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                if download:
+                    ext = dy.IMG_EXT.get(mime, ".avif" if mime == "image/avif" else ".jpg")
+                    self._attachment(Path(preview["cover_filename"]).with_suffix(ext).name)
                 for name in ("Content-Length", "Content-Range", "Accept-Ranges"):
                     if name in response.headers:
                         self.send_header(name, response.headers[name])
@@ -699,7 +707,10 @@ class Handler(BaseHTTPRequestHandler):
         ids = [str(body["aweme_id"])] if "aweme_id" in body else list(source.details)
         if not ids or any(aid not in source.details for aid in ids):
             return self._error("未找到已解析作品", 404)
-        indices = body.get("indices")
+        cover_only = body.get("cover_only", False)
+        if not isinstance(cover_only, bool):
+            return self._error("cover_only 必须为布尔值")
+        indices = None if cover_only else body.get("indices")
         if indices is not None:
             limit = min(len(source.details[aid].get("images") or []) or 1 for aid in ids)
             if not isinstance(indices, list) or not indices or any(
@@ -710,6 +721,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error("下载选项无效")
         if "out" in options and not options["out"]:
             options["out"] = str(DEFAULT_OUT)
+        if "cover_only" in body:
+            options["cover_only"] = cover_only
         job = Job(ids, {**source.options, **options})
         job.details = {aid: source.details[aid] for aid in ids}
         job.indices = indices
@@ -794,6 +807,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._error("文件不存在", 404)
         self._serve_file(p, download=(qs.get("download") or ["0"])[0] == "1")
 
+    def _attachment(self, filename):
+        name = urllib.parse.quote(filename, safe="")
+        self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{name}")
+
     def _serve_file(self, path: Path, download=False):
         size = path.stat().st_size
         ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
@@ -826,9 +843,7 @@ class Handler(BaseHTTPRequestHandler):
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         if download:
-            name = urllib.parse.quote(path.name)
-            self.send_header("Content-Disposition",
-                             f"attachment; filename*=UTF-8''{name}")
+            self._attachment(f"{path.parent.name}_cover.jpg" if path.name == "_cover.jpg" else path.name)
         self.end_headers()
 
         with open(path, "rb") as f:

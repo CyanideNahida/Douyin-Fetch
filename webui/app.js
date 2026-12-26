@@ -13,6 +13,7 @@
     detect: $("detect"),
     pasteBtn: $("pasteBtn"),
     clearBtn: $("clearBtn"),
+    optCover: $("optCover"),
     optAudio: $("optAudio"),
     optGif: $("optGif"),
     optKeepMp4: $("optKeepMp4"),
@@ -147,6 +148,7 @@
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(LS_OPTS) || "{}") || {}; } catch (_) { saved = {}; }
 
+    if (typeof saved.cover === "boolean") el.optCover.checked = saved.cover;
     if (typeof saved.audio === "boolean") el.optAudio.checked = saved.audio;
     if (typeof saved.gif === "boolean") el.optGif.checked = saved.gif;
     if (typeof saved.keep_mp4 === "boolean") el.optKeepMp4.checked = saved.keep_mp4;
@@ -166,6 +168,7 @@
     fps = Math.min(30, Math.max(5, fps));
 
     const opts = {
+      cover: el.optCover.checked,
       audio: el.optAudio.checked,
       gif: el.optGif.checked,
       keep_mp4: el.optKeepMp4.checked,
@@ -177,6 +180,7 @@
     };
 
     const saved = {
+      cover: opts.cover,
       audio: opts.audio,
       gif: opts.gif,
       keep_mp4: opts.keep_mp4,
@@ -502,6 +506,13 @@
       }
       update();
     }
+    if (res.cover_url) {
+      const coverBtn = h("button", {
+        class: "btn small save-cover", text: "下载封面", title: "只保存 " + res.cover_filename,
+        onclick: () => saveParsed(job, { aweme_id: res.aweme_id, cover_only: true }, coverBtn),
+      });
+      actions.append(coverBtn);
+    }
     actions.append(save);
     return h("section", { class: "result preview-card" },
       h("div", { class: "rtitle", text: res.desc || res.title, title: res.desc }),
@@ -520,7 +531,8 @@
       cover.style.backgroundImage = `url("${fileUrl(job.id, coverPath)}")`;
       cover.style.cursor = "zoom-in";
       cover.title = "查看封面";
-      cover.addEventListener("click", () => openPreview(job, coverPath, "封面", { size: 0 }));
+      const coverName = res.cover_filename || res.cover;
+      cover.addEventListener("click", () => openPreview(job, coverPath, coverName));
     } else {
       cover.textContent = res.type === "album" ? "🖼" : "🎬";
       cover.style.display = "grid";
@@ -1029,6 +1041,7 @@
     refreshDetect();
 
     el.links.addEventListener("input", refreshDetect);
+    el.optCover.addEventListener("change", collectOptions);
 
     el.parseBtn.addEventListener("click", () => startJob());
     el.startBtn.addEventListener("click", () => startJob(false));

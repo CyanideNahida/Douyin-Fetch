@@ -1,4 +1,5 @@
 """Build the standalone release using an explicit list of public files."""
+import ast
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -11,9 +12,19 @@ FILES = (
 )
 
 
+def release_version():
+    # Read the literal without importing the server or starting runtime services.
+    tree = ast.parse((ROOT / "webui.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "VERSION" for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise ValueError("Missing VERSION in webui.py")
+
+
 def package(output_dir=ROOT / "dist"):
     output_dir.mkdir(parents=True, exist_ok=True)
-    target = output_dir / "douyin-downloader-v1.1.0.zip"
+    target = output_dir / f"douyin-downloader-v{release_version()}.zip"
     with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
         for name in FILES:
             source = ROOT / name

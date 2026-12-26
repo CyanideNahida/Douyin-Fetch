@@ -102,6 +102,72 @@ class Files(OfflineTest):
         self.assertEqual(video["cover_url"], IMAGE)
         self.assertEqual(video["duration_ms"], 8000)
 
+    def test_original_cover_priority_and_album_fallback(self):
+        data = detail()
+        data["video"]["origin_cover"] = {"url_list": [IMAGE + "/original"]}
+        data["cover"] = {"url_list": [IMAGE + "/detail"]}
+        data["images"][0]["thumbnail"] = [IMAGE + "/thumb"]
+        preview = dy.extract_preview(data, ID)
+        self.assertEqual(preview["cover_url"], IMAGE + "/original")
+        self.assertEqual(preview["cover_filename"], "小明_日落_456789_cover.jpg")
+        self.assertEqual(preview["media"][0]["cover_url"], IMAGE + "/thumb")
+        del data["video"]["origin_cover"]
+        self.assertEqual(dy.extract_preview(data, ID)["cover_url"], IMAGE)
+        del data["video"]["cover"]
+        self.assertEqual(dy.extract_preview(data, ID)["cover_url"], IMAGE + "/detail")
+        del data["cover"]
+        self.assertEqual(dy.extract_preview(data, ID)["cover_url"], IMAGE + "1")
+
+    def test_thumbnail_and_explicit_cover_use_different_sources(self):
+        data = detail(False)
+        data["video"]["origin_cover"] = {"url_list": [IMAGE + "/original"]}
+        self.downloader.save(data, ID)
+        self.downloader.save(data, ID, cover_only=True)
+        self.assertEqual([c.args[0] for c in self.http.call_args_list],
+                         [IMAGE, VIDEO, IMAGE + "/original"])
+
+    def test_cover_with_video_and_selected_album(self):
+        args = dy.build_parser().parse_args(["--cover"])
+        downloader = dy.Downloader(None, self.out, args, log=Mock())
+        for aid, album in ((ID, False), (OTHER, True)):
+            res = downloader.save(detail(album), aid, [2] if album else None)
+            stem = res["work_stem"]
+            self.assertEqual(res["cover"], stem + "_cover.jpg")
+            self.assertFalse((Path(res["folder"]) / "_cover.jpg").exists())
+            self.assertEqual({f["name"] for f in res["files"]},
+                             {res["cover"], stem + ("_02.jpg" if album else ".mp4")})
+
+    def test_cover_only_and_repeat(self):
+        args = dy.build_parser().parse_args(["--cover-only"])
+        first = dy.Downloader(None, self.out, args).save(detail(), ID)
+        second = self.downloader.save(detail(), ID, selected_indices=[], cover_only=True)
+        self.assertEqual(first["cover"], "小明_日落_456789_cover.jpg")
+        self.assertEqual(second["cover"], "小明_日落_456789_cover_2.jpg")
+        self.assertEqual([c.args[0] for c in self.http.call_args_list], [IMAGE, IMAGE])
+        for res in (first, second):
+            self.assertEqual(res["count"], 1)
+            self.assertEqual([(f["name"], f["kind"]) for f in res["files"]],
+                             [(res["cover"], "image")])
+        self.assertEqual({p.name for p in Path(first["folder"]).iterdir()},
+                         {first["cover"], second["cover"], "_meta.json"})
+
+    def test_missing_cover(self):
+        with self.assertRaisesRegex(ValueError, "封面"):
+            self.downloader.save({}, ID, cover_only=True)
+        self.http.assert_not_called()
+        self.assertFalse(self.out.exists())
+
+    def test_webp_cover_conversion(self):
+        def webp(url, path, **kwargs):
+            Path(path).write_bytes(b"RIFF1234WEBP")
+            return 12, "application/octet-stream"
+        self.http.side_effect = webp
+        converter = self.mock(dy, "webp_to_jpg", side_effect=convert)
+        result = self.downloader.save(detail(False), ID, cover_only=True)
+        converter.assert_called_once()
+        self.assertEqual((Path(result["folder"]) / result["cover"]).read_bytes(), b"converted")
+        self.assertFalse(list(self.out.rglob("*.part")))
+
     def test_selected_and_repeated_album(self):
         result = self.downloader.save(detail(), ID, [2, 3])
         self.assertEqual([c.args[0] for c in self.http.call_args_list], [IMAGE + "2", VIDEO])
@@ -129,7 +195,7 @@ class Files(OfflineTest):
 
     def test_package(self):
         path = package(self.root)
-        self.assertEqual(path.name, "douyin-downloader-v1.1.0.zip")
+        self.assertEqual(path.name, f"douyin-downloader-v{web.VERSION}.zip")
         with zipfile.ZipFile(path) as archive:
             self.assertIsNone(archive.testzip())
             self.assertCountEqual(archive.namelist(), [
@@ -205,6 +271,48 @@ class Endpoints(OfflineTest):
         headers, data = self.request("/api/jobs/" + job["id"] + "/file?" + query)
         self.assertEqual(data, b"data")
         self.assertEqual(headers["Content-Disposition"], "attachment; filename*=UTF-8''" + quote(name))
+
+    def test_cached_cover_only(self):
+        parsed = self.run_job()
+        result = self.run_job("/api/jobs/" + parsed["id"] + "/download",
+                              {"aweme_id": ID, "cover_only": True})["results"][0]
+        self.fetch.assert_called_once()
+        self.fetch.return_value.get_detail.assert_called_once_with(ID)
+        self.http.assert_called_once()
+        self.assertEqual(self.http.call_args.args[0], IMAGE)
+        self.assertEqual([f["name"] for f in result["files"]], ["小明_日落_456789_cover.jpg"])
+        self.assertEqual({p.name for p in Path(result["folder"]).iterdir()},
+                         {result["cover"], "_meta.json"})
+
+    def test_cover_proxy_attachment(self):
+        parsed = self.run_job()
+        args = dict(job_id=parsed["id"], aweme_id=ID, role="cover", stream="image",
+                    index=1, download=1)
+        path = "/api/proxy?" + urlencode(args)
+        self.request(path + "&url=http://localhost", status=400)
+        self.request(path + "&download=1", status=400)
+        self.upstream.assert_not_called()
+        for mime, ext in (("image/jpeg", ".jpg"), ("image/webp", ".webp")):
+            response = io.BytesIO(b"cover")
+            response.status = 200
+            response.headers = {"Content-Type": mime}
+            self.upstream.return_value = response
+            headers, raw = self.request(path)
+            self.assertEqual(raw, b"cover")
+            self.assertEqual(self.upstream.call_args.args[0].full_url, IMAGE)
+            name = quote("小明_日落_456789_cover" + ext)
+            self.assertEqual(headers["Content-Disposition"], "attachment; filename*=UTF-8''" + name)
+        self.assertFalse(self.out.exists())
+
+    def test_internal_cover_attachment(self):
+        job = self.run_job("/api/jobs")
+        result = job["results"][0]
+        self.assertEqual(result["cover"], "_cover.jpg")
+        self.assertNotIn("_cover.jpg", [f["name"] for f in result["files"]])
+        query = urlencode({"p": result["rel_dir"] + "/_cover.jpg", "download": 1})
+        headers, _ = self.request("/api/jobs/" + job["id"] + "/file?" + query)
+        self.assertEqual(headers["Content-Disposition"],
+                         "attachment; filename*=UTF-8''" + quote("小明_日落_456789_cover.jpg"))
 
     def test_proxy_scope_range_and_delete(self):
         job = self.run_job()

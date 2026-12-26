@@ -797,6 +797,12 @@ body.dragging .input-card {
 .preview-card { padding: 14px; gap: 8px; }
 .preview-card .btn-row { margin-top: auto; align-items: center; }
 .preview-card .primary { margin-left: auto; }
+.preview-card .save-cover {
+  color: var(--accent-2);
+  border-color: rgba(53, 224, 192, .28);
+  background: rgba(53, 224, 192, .06);
+}
+.preview-card .save-cover:hover { background: rgba(53, 224, 192, .14); }
 .preview-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(82px, 1fr));
