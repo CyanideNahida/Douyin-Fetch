@@ -4,7 +4,7 @@ Windows 64 位桌面应用，支持视频、图集、实况动图、音频和高
 
 ## 快速开始
 
-1. 下载 `DouyinDownloader-v1.0.2-win64.zip`，将整个压缩包解压到可写目录。请保留 `_internal` 及其内容。
+1. 下载 `DouyinDownloader-v1.0.3-win64.zip`，将整个压缩包解压到可写目录。请保留 `_internal` 及其内容。
 2. 双击 `DouyinDownloader/DouyinDownloader.exe`。无需安装 Python。窗口使用 Microsoft Edge WebView2 运行时，作品解析需要本机 Chrome。转 GIF、抽取 MP3 或将 WebP 转为 JPG 时还需将 `ffmpeg` 加入 PATH。
 3. 默认下载到 EXE 同级的 `douyin_dl`。点击「浏览」可选择输出文件夹或可选的 `cookies.txt` 文件。关闭窗口会停止服务并取消未完成的下载。
 
@@ -23,7 +23,7 @@ Windows 64 位桌面应用，支持视频、图集、实况动图、音频和高
 
 优先使用原始封面，其次使用视频封面、作品封面，最后回退到图集首张原图。WebP 等格式转 JPG 需要 ffmpeg。
 
-设置和任务列表仅在当前会话内保留。已保存的文件不受影响。
+下载选项会自动保存在程序同级的 `settings.json`（源码运行时位于项目根目录）。该文件包含输出目录和 Cookie 文件路径，不包含 Cookie 内容。任务列表仅在本次会话内保留。图集预览可用左右方向键切换，按 Esc 关闭。
 
 ## 从源码运行
 

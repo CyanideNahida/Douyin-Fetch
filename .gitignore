@@ -12,3 +12,5 @@ cookies*.txt
 .pytest_cache/
 Thumbs.db
 .DS_Store
+/settings.json
+/.settings-*.tmp

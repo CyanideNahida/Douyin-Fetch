@@ -5,63 +5,53 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>抖音下载器</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234da3ff'/%3E%3Cstop offset='1' stop-color='%2335e0c0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230b1220'/%3E%3Cpath d='M14 36c0-10 8-18 18-18 8 0 14 5 17 12 2 5-2 10-8 10H22c-5 0-8-2-8-4z' fill='url(%23g)'/%3E%3Ccircle cx='38' cy='30' r='2.4' fill='%23081220'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-
+<svg class="symbols" aria-hidden="true"><defs>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5h7l2 2h9v12H3zM3 10h18"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14l4-4M9 8l3-3a5 5 0 017 7l-3 3M15 16l-3 3a5 5 0 01-7-7l3-3"/></symbol>
+  <symbol id="i-options" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></symbol>
+  <symbol id="i-jobs" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></symbol>
+  <symbol id="i-paste" viewBox="0 0 24 24"><path d="M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6M9 16h4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-empty" viewBox="0 0 24 24"><path d="M3 14l4-10h10l4 10v6H3zM3 14h5l2 3h4l2-3h5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 17l6-6 5 5 3-3 4 4M15 8h1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l12 8-12 8z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/></symbol>
+</defs></svg>
 <header class="topbar">
-  <div class="brand">
-    <span class="logo" aria-hidden="true">
-      <svg viewBox="0 0 64 64" fill="none">
-        <defs>
-          <linearGradient id="whale" x1="10" y1="20" x2="54" y2="48" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#6fc0ff"/><stop offset="1" stop-color="#35e0c0"/>
-          </linearGradient>
-        </defs>
-        <path d="M11 37c0-11 9-19 19-19 9 0 16 5 19 13 2 5-2 10-8 10H19c-5 0-8-1-8-4z" fill="url(#whale)"/>
-        <path d="M46 30c3-2 6-2 9 0-1 4-4 6-8 6z" fill="url(#whale)"/>
-        <path d="M40 15c0-3 2-5 5-5-2 2-2 4-1 6z" fill="#8fd8ff"/>
-        <circle cx="36" cy="31" r="1.8" fill="#081220"/>
-      </svg>
-    </span>
-    <div class="brand-text">
-      <h1>抖音下载器</h1>
-      <p>桌面版 · 视频 · 图文 · 动图 · 音频</p>
-    </div>
-  </div>
+  <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+    <rect width="28" height="28" rx="8" fill="#668bff"/>
+    <path d="M14 6v12m-5-5 5 5 5-5M8 22h12" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </svg>
+  <h1>抖音下载器</h1><span id="version"></span>
   <div class="env" id="env"></div>
-  <button class="btn ghost" id="openOut" title="在资源管理器中打开输出目录">打开输出目录</button>
+  <button class="btn" id="openOut"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>打开输出目录</button>
 </header>
-
 <main class="page">
   <section class="grid">
     <div class="card input-card">
-      <div class="card-head">
-        <h2>粘贴链接</h2>
-        <span class="hint">分享文案、短链、作品链接、纯 ID 都可以，一行一个</span>
+      <div class="card-head"><h2><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>粘贴链接</h2>
+        <button class="btn ghost small" id="pasteBtn"><svg class="icon" aria-hidden="true"><use href="#i-paste"/></svg>粘贴</button>
+        <button class="btn ghost small" id="clearBtn">清空</button>
       </div>
-      <textarea id="links" spellcheck="false"
-        placeholder="例：3.92 复制打开抖音，看看【某某】的作品 https://v.douyin.com/xxxx/
-也可以直接贴 https://www.douyin.com/video/7xxxxxxxxxxxxxxxx
-或 19 位作品 ID"></textarea>
-      <div class="input-foot">
-        <span class="detect" id="detect">识别到 0 条</span>
-        <div class="btn-row">
-          <button class="btn ghost small" id="pasteBtn">从剪贴板粘贴</button>
-          <button class="btn ghost small" id="clearBtn">清空</button>
-        </div>
+      <textarea id="links" aria-label="粘贴链接" spellcheck="false" placeholder="粘贴抖音分享文案、链接或作品 ID&#10;支持批量解析，每行一条"></textarea>
+      <div class="actionbar">
+        <button class="btn primary" id="parseBtn" title="Ctrl + Enter">解析预览</button>
+        <button class="btn" id="startBtn">直接下载</button>
+        <span id="detect"></span>
       </div>
     </div>
-
     <div class="card options-card">
-      <div class="card-head"><h2>选项</h2><span class="hint">本次会话有效</span></div>
+      <div class="card-head"><h2><svg class="icon" aria-hidden="true"><use href="#i-options"/></svg>下载选项</h2><span id="saveStatus" role="status"></span></div>
       <div class="switches">
         <label class="switch">
           <input type="checkbox" id="optAudio">
           <span class="track"><i></i></span>
-          <span class="switch-label">视频额外抽 MP3</span>
+          <span class="switch-label">提取 MP3</span>
         </label>
         <label class="switch">
           <input type="checkbox" id="optGif" checked>
@@ -71,7 +61,7 @@
         <label class="switch">
           <input type="checkbox" id="optKeepMp4" checked>
           <span class="track"><i></i></span>
-          <span class="switch-label">转 GIF 后保留 MP4</span>
+          <span class="switch-label">保留 MP4</span>
         </label>
         <label class="switch">
           <input type="checkbox" id="optCover">
@@ -102,30 +92,25 @@
         </span>
       </div>
       <div class="field">
-        <span>cookies.txt（可选，下登录可见内容用）</span>
+        <span>Cookie</span>
         <span class="path-picker">
-          <input type="text" id="cookies" spellcheck="false" placeholder="留空即可">
+          <input type="text" id="cookies" spellcheck="false" placeholder="可选 · cookies.txt">
           <button type="button" class="btn small" id="pickCookiesBtn" hidden>浏览</button>
         </span>
       </div>
     </div>
   </section>
 
-  <section class="actionbar">
-    <button class="btn primary" id="parseBtn">解析预览</button>
-    <button class="btn" id="startBtn">直接下载</button>
-    <span class="hint" id="queueHint">预览不保存文件，可看完再选</span>
-  </section>
-
   <section class="jobs-wrap">
     <div class="jobs-head">
-      <h2>任务</h2>
-      <button class="btn ghost small" id="clearDone">清理已结束</button>
+      <h2><svg class="icon" aria-hidden="true"><use href="#i-jobs"/></svg>任务列表</h2>
+      <button class="btn ghost small" id="clearDone"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清理已结束</button>
     </div>
     <div id="jobs" class="jobs"></div>
     <div id="empty" class="empty">
-      <span class="empty-icon">🐋</span>
-      <p>还没有任务，粘个链接试试</p>
+      <svg class="icon" aria-hidden="true"><use href="#i-empty"/></svg>
+      <strong>暂无任务</strong>
+      <p>粘贴链接后，按 Ctrl + Enter 解析预览</p>
     </div>
   </section>
 </main>
@@ -136,7 +121,10 @@
   <div class="modal-panel" role="dialog" aria-modal="true">
     <div class="modal-head">
       <div class="modal-title" id="modalTitle"></div>
-      <button class="icon-btn" id="modalClose" aria-label="关闭">✕</button>
+      <button class="icon-btn" id="prev" aria-label="上一张" hidden><svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg></button>
+      <span id="position"></span>
+      <button class="icon-btn" id="next" aria-label="下一张" hidden><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+      <button class="icon-btn" id="modalClose" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div class="modal-body" id="modalBody"></div>
     <div class="modal-foot">

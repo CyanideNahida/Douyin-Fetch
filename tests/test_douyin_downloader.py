@@ -347,6 +347,35 @@ class Endpoints(OfflineTest):
         self.assertEqual(data["status"], "done", data)
         return data
 
+    def test_settings_persist_across_servers(self):
+        self.assertEqual(web.VERSION, "1.0.3")
+        self.mock(web, "ROOT", new=self.root)
+        path = self.root / "settings.json"
+        self.assertEqual(self.request("/api/settings")["settings"], {})
+        self.assertFalse(path.exists())
+        values = {"gif": False, "width": 480, "out": "作品", "cover": True}
+        self.request("/api/settings", values)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), values)
+        server, _ = web.start_embedded_server()
+        try:
+            self.address = server.server_address
+            self.assertEqual(self.request("/api/settings")["settings"], values)
+            self.request("/api/settings", {"fps": 24})
+            self.assertEqual(self.request("/api/settings")["settings"], dict(values, fps=24))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_settings_atomic_failure(self):
+        self.mock(web, "ROOT", new=self.root)
+        self.request("/api/settings", {"audio": True})
+        self.request("/api/settings", {"audio": "yes"}, 400)
+        self.request("/api/settings", {"text": "private"}, 400)
+        with patch.object(web.os, "replace", side_effect=PermissionError):
+            self.request("/api/settings", {"audio": False}, 500)
+        self.assertEqual(self.request("/api/settings")["settings"], {"audio": True})
+        self.assertEqual([p.name for p in self.root.iterdir()], ["settings.json"])
+
     def test_parse_cached_save_and_attachment(self):
         parsed = self.run_job()
         self.assertFalse(list(self.root.iterdir()))

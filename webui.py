@@ -21,6 +21,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -35,7 +36,7 @@ from pathlib import Path
 
 import dy_downloader as dy
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 
 def app_paths():
@@ -48,6 +49,49 @@ def app_paths():
 
 
 ROOT, WEB_DIR, DEFAULT_OUT = app_paths()
+
+
+SETTINGS_LOCK = threading.Lock()
+
+
+def validate_settings(values):
+    if not isinstance(values, dict):
+        raise ValueError
+    for key, value in values.items():
+        if key in ("audio", "cover", "gif", "keep_mp4", "show"):
+            valid = type(value) is bool
+        elif key in ("width", "fps"):
+            low, high = (80, 1600) if key == "width" else (5, 30)
+            valid = type(value) is int and low <= value <= high
+        elif key in ("out", "cookies"):
+            valid = isinstance(value, str) and len(value) <= 32767 and "\0" not in value
+        else:
+            valid = False
+        if not valid:
+            raise ValueError
+    return values
+
+
+def settings(update=None):
+    path = ROOT / "settings.json"
+    with SETTINGS_LOCK:
+        try:
+            values = validate_settings(json.loads(path.read_text(encoding="utf-8")))
+        except (FileNotFoundError, ValueError):
+            values = {}
+        if update is not None:
+            values.update(validate_settings(update))
+            tmp = tempfile.NamedTemporaryFile(dir=ROOT, prefix=".settings-", suffix=".tmp",
+                                               mode="w", encoding="utf-8", delete=False)
+            try:
+                with tmp:
+                    json.dump(values, tmp, ensure_ascii=False, indent=2)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                os.replace(tmp.name, path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        return values
 
 
 def now():
@@ -564,6 +608,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(path[len("/static/"):])
             if path == "/api/proxy":
                 return self._proxy(urllib.parse.parse_qs(parsed.query, keep_blank_values=True))
+            if path == "/api/settings":
+                return self._json({"ok": True, "settings": settings()})
             if path == "/api/env":
                 return self._json({"ok": True, "env": env_info()})
             if path == "/api/jobs":
@@ -603,6 +649,17 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._error("请求内容无效")
         try:
+            if path == "/api/settings":
+                origin = self.headers.get("Origin")
+                if origin and origin != "http://" + self.headers.get("Host", ""):
+                    return self._error("请求来源无效", 403)
+                try:
+                    values = settings(body.get("settings", body))
+                except ValueError:
+                    return self._error("设置值无效")
+                except OSError:
+                    return self._error("无法写入设置，请确认程序目录可写", 500)
+                return self._json({"ok": True, "settings": values})
             if path in ("/api/jobs", "/api/parse"):
                 return self._create_job(body, "parse" if path == "/api/parse" else "download")
             m = re.fullmatch(r"/api/jobs/([0-9a-f]+)/download", path)
@@ -804,7 +861,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error("任务不存在", 404)
             target = job.folder or job.out_root or str(DEFAULT_OUT)
         else:
-            target = str(DEFAULT_OUT)
+            target = str(ROOT / (settings().get("out") or DEFAULT_OUT))
         Path(target).mkdir(parents=True, exist_ok=True)
         open_path(target)
         return self._json({"ok": True, "path": target})

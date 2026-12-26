@@ -24,7 +24,6 @@
     cookies: $("cookies"),
     parseBtn: $("parseBtn"),
     startBtn: $("startBtn"),
-    queueHint: $("queueHint"),
     jobs: $("jobs"),
     empty: $("empty"),
     clearDone: $("clearDone"),
@@ -144,10 +143,23 @@
 
   // ---------------------------------------------------------------- 选项记忆
 
-  function loadOptions() {
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS(svg.namespaceURI, "use");
+    use.setAttribute("href", "#i-" + name);
+    svg.setAttribute("class", "icon");
+    svg.append(use);
+    return svg;
+  }
+
+  async function loadOptions() {
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(LS_OPTS) || "{}") || {}; } catch (_) { saved = {}; }
 
+    try {
+      const { settings } = await apiJson("/api/settings");
+      if (Object.keys(settings).length) saved = settings;
+    } catch (_) { $("saveStatus").textContent = "使用本地缓存"; }
     if (typeof saved.cover === "boolean") el.optCover.checked = saved.cover;
     if (typeof saved.audio === "boolean") el.optAudio.checked = saved.audio;
     if (typeof saved.gif === "boolean") el.optGif.checked = saved.gif;
@@ -179,21 +191,32 @@
       cookies: el.cookies.value.trim(),
     };
 
-    const saved = {
-      cover: opts.cover,
-      audio: opts.audio,
-      gif: opts.gif,
-      keep_mp4: opts.keep_mp4,
-      show: opts.show,
-      width: opts.width,
-      fps: opts.fps,
-      out: opts.out,
-      cookies: opts.cookies,
-    };
-    try { localStorage.setItem(LS_OPTS, JSON.stringify(saved)); } catch (_) { /* ignore */ }
-    el.optWidth.value = String(width);
-    el.optFps.value = String(fps);
     return opts;
+  }
+
+  let timer;
+  let writes = Promise.resolve();
+  function refreshOptions() {
+    for (const input of [el.optWidth, el.optFps, el.optKeepMp4]) input.disabled = !el.optGif.checked;
+    for (const input of [el.outDir, el.cookies]) input.title = input.value;
+  }
+
+  function flushOptions() {
+    clearTimeout(timer);
+    timer = null;
+    const body = JSON.stringify(collectOptions());
+    try { localStorage.setItem(LS_OPTS, body); } catch (_) { /* optional cache */ }
+    writes = writes.then(() => apiJson("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true,
+    })).then(() => { $("saveStatus").textContent = ""; })
+      .catch(() => { $("saveStatus").textContent = "设置未写入磁盘"; });
+    return writes;
+  }
+
+  function optionsChanged() {
+    refreshOptions();
+    clearTimeout(timer);
+    timer = setTimeout(flushOptions, 250);
   }
 
   // ---------------------------------------------------------------- 链接识别
@@ -265,9 +288,8 @@
     const pillText = h("span", { text: STATUS_TEXT[job.status] || job.status });
     const pill = h("span", { class: `pill ${job.status}` }, h("i"), pillText);
 
-    const name = job.items.length === 1
-      ? shortText(job.items[0].replace(/^https?:\/\//, ""), 52)
-      : `${job.items.length} 条链接`;
+    const name = (job.kind === "parse" ? "解析预览" : "下载任务")
+      + (job.items.length > 1 ? " · " + job.items.length + " 条链接" : "");
 
     const cancelBtn = h("button", {
       class: "btn tiny danger", text: "取消",
@@ -315,8 +337,15 @@
     }
 
     const logLines = h("div", { class: "log" });
-    const logSum = h("summary", { text: "日志 · 0 行" });
-    const logBox = h("details", { class: "logbox" }, logSum, logLines);
+    const logBox = h("div", { hidden: true }, logLines);
+    const logSum = h("button", {
+      class: "btn tiny ghost", text: "日志", "aria-expanded": "false",
+      onclick: () => {
+        logBox.hidden = !logBox.hidden;
+        logSum.setAttribute("aria-expanded", String(!logBox.hidden));
+      },
+    });
+    top.insertBefore(logSum, delBtn);
 
     const results = h("div", { class: "results" });
 
@@ -334,6 +363,7 @@
   function updateStatusUI(job) {
     const ui = job.ui;
     if (!ui) return;
+    ui.card.classList.toggle("finished", job.status === "done" && !job.error_items.length);
     ui.pill.className = `pill ${job.status}`;
     const parse = job.kind === "parse";
     ui.allBtn.hidden = !(parse && job.results.length > 1 && ["done", "cancelled"].includes(job.status));
@@ -358,7 +388,8 @@
       ui.barInner.style.background = "linear-gradient(90deg, #ff6b81, #ff9aab)";
       const first = job.error_items[0];
       ui.barText.textContent = first ? shortText(String(first.error || ""), 120) : "任务失败";
-      ui.logBox.open = true;
+      ui.logBox.hidden = false;
+      ui.logSum.setAttribute("aria-expanded", "true");
     } else if (job.status === "cancelled") {
       ui.bar.classList.remove("indeterminate");
       ui.barText.textContent = "已取消";
@@ -425,19 +456,19 @@
     const nearBottom = ui.logLines.scrollTop + ui.logLines.clientHeight >= ui.logLines.scrollHeight - 30;
     ui.logLines.append(line);
     while (ui.logLines.childElementCount > 500) ui.logLines.firstElementChild.remove();
-    ui.logSum.textContent = `日志 · ${ui.logLines.childElementCount} 行`;
+    ui.logSum.title = `日志 · ${ui.logLines.childElementCount} 行`;
     if (nearBottom) ui.logLines.scrollTop = ui.logLines.scrollHeight;
   }
 
   function resultSubtitle(res) {
     const bits = [];
     if (res.author) bits.push(`@${res.author}`);
-    if (res.type === "album") bits.push("图文");
+
     if (res.duration_ms) bits.push(fmtDur(res.duration_ms));
     const size = (res.files || []).reduce((acc, f) => acc + (f.size || 0), 0);
     if (size) bits.push(fmtSize(size));
     const digg = res.statistics && res.statistics.digg_count;
-    if (digg) bits.push(`❤ ${fmtCount(digg)}`);
+    if (digg) bits.push(`点赞 ${fmtCount(digg)}`);
     return bits.join(" · ");
   }
 
@@ -461,6 +492,8 @@
     const album = res.type === "album";
     const grid = h("div", { class: album ? "preview-grid" : "preview-video" });
     const checks = [];
+    const counter = h("span", { class: "counter" });
+    const gallery = [];
     const save = h("button", {
       class: "btn primary small", text: album ? "下载所选" : "保存到本地",
       onclick: () => {
@@ -472,19 +505,19 @@
     const update = () => {
       const count = checks.filter(c => c.checked).length;
       save.disabled = !count;
-      save.textContent = `下载所选 (${count}/${checks.length})`;
+      counter.textContent = "已选 " + count + " / " + checks.length;
     };
     for (const item of res.media) {
       const video = item.kind !== "image";
       const proxy = (role, stream) => "/api/proxy?" + new URLSearchParams({
         job_id: job.id, aweme_id: res.aweme_id, role, index: item.index, stream,
       });
+      gallery.push([job, null, item.filename, null, { url: proxy("media", video ? "video" : "image"), video }]);
       const thumb = h("button", {
         class: "preview-thumb", title: "预览 " + item.filename,
-        onclick: () => openPreview(job, null, item.filename, null,
-          { url: proxy("media", video ? "video" : "image"), video }),
-      }, item.cover_url && h("img", { loading: "lazy", src: proxy("cover", "image"), alt: item.filename }),
-      video && h("span", { text: album ? "▶ 动图" : "▶ 播放" }));
+        onclick: () => showGallery(gallery, item.index - 1),
+      }, item.cover_url ? h("img", { loading: "lazy", src: proxy("cover", "image"), alt: item.filename }) : icon("image"),
+      video && h("span", {}, icon("play"), album ? "动图" : "播放"));
       const tile = h("div", null, thumb);
       if (album) {
         const check = h("input", { type: "checkbox", checked: true, value: item.index, onchange: update });
@@ -494,12 +527,14 @@
       grid.append(tile);
     }
     const actions = h("div", { class: "btn-row" });
+    const tools = h("div", { class: "selection" });
     if (album) {
-      for (const checked of [true, false]) {
-        actions.append(h("button", {
-          class: "btn tiny ghost", text: checked ? "全选" : "取消全选",
+      tools.append(counter);
+      for (const text of ["全选", "反选", "清空选择"]) {
+        tools.append(h("button", {
+          class: "btn tiny ghost", text,
           onclick: () => {
-            checks.forEach(c => { c.checked = checked; });
+            checks.forEach(c => { c.checked = text === "反选" ? !c.checked : text === "全选"; });
             update();
           },
         }));
@@ -515,8 +550,11 @@
     }
     actions.append(save);
     return h("section", { class: "result preview-card" },
-      h("div", { class: "rtitle", text: res.desc || res.title, title: res.desc }),
-      h("div", { class: "rsub", text: resultSubtitle(res) }), grid, actions);
+      h("div", { class: "result-head" },
+        h("span", { class: "kind", text: album ? "图文" : "视频" }),
+        h("strong", { class: "rtitle", text: res.desc || res.title, title: res.desc }),
+        h("span", { class: "rsub", text: resultSubtitle(res) })),
+      grid, h("div", { class: "result-foot" }, tools, actions));
   }
 
   function buildResultCard(job, res) {
@@ -534,12 +572,11 @@
       const coverName = res.cover_filename || res.cover;
       cover.addEventListener("click", () => openPreview(job, coverPath, coverName));
     } else {
-      cover.textContent = res.type === "album" ? "🖼" : "🎬";
-      cover.style.display = "grid";
-      cover.style.placeItems = "center";
-      cover.style.fontSize = "22px";
+      cover.append(icon(res.type === "album" ? "image" : "play"));
     }
 
+    const gallery = res.type === "album"
+      ? files.map(f => [job, join(f.name), f.name, f]) : [];
     const chips = h("div", { class: "chips" });
     const shown = files.slice(0, 6);
     for (const file of shown) {
@@ -548,7 +585,7 @@
         class: "file-chip",
         text: file.name,
         title: `${file.name} · ${fmtSize(file.size)}`,
-        onclick: () => openPreview(job, path, file.name, file),
+        onclick: () => gallery.length ? showGallery(gallery, files.indexOf(file)) : openPreview(job, path, file.name, file),
       }));
     }
     if (files.length > shown.length) {
@@ -556,7 +593,7 @@
     }
     chips.append(h("button", {
       class: "file-chip folder-chip",
-      text: "📁 文件夹",
+      text: "文件夹",
       title: "在资源管理器中显示",
       onclick: () => reveal(job, files[0] ? join(files[0].name) : ""),
     }));
@@ -724,7 +761,17 @@
     return "image";
   }
 
+  let navigate;
+  function showGallery(list, index) {
+    openPreview(...list[index]);
+    if (list.length < 2) return;
+    $("prev").hidden = $("next").hidden = false;
+    $("position").textContent = (index + 1) + " / " + list.length;
+    navigate = step => showGallery(list, (index + step + list.length) % list.length);
+  }
+
   function openPreview(job, relPath, name, file, remote) {
+    if (S.previewJob) el.modalBody.querySelector("audio,video")?.pause();
     const url = remote ? remote.url : fileUrl(job.id, relPath);
     const kind = remote ? (remote.video ? "video" : "image") : mediaKind(name);
 
@@ -767,6 +814,9 @@
   }
 
   function closePreview() {
+    navigate = null;
+    $("prev").hidden = $("next").hidden = true;
+    $("position").textContent = "";
     const media = el.modalBody.querySelector("video, audio");
     if (media) {
       try { media.pause(); } catch (_) { /* ignore */ }
@@ -923,12 +973,8 @@
   }
 
   function setConnChip(ok, text) {
-    if (!S.connChip) {
-      S.connChip = h("span", { class: "chip", text: text });
-      el.env.append(S.connChip);
-    }
-    S.connChip.textContent = text;
-    S.connChip.className = `chip ${ok ? "ok" : "warn"}`;
+    el.env.title = text;
+    el.env.classList.toggle("offline", !ok);
   }
 
   function connectEvents() {
@@ -965,76 +1011,18 @@
 
   // ---------------------------------------------------------------- 环境
 
-  function browserName(path) {
-    if (!path) return null;
-    const lower = path.toLowerCase();
-    if (lower.includes("chrome")) return "Chrome";
-    if (lower.includes("msedge")) return "Edge";
-    if (lower.includes("chromium")) return "Chromium";
-    return "浏览器";
-  }
-
   async function loadEnv() {
     try {
       const { env } = await apiJson("/api/env");
-      el.env.replaceChildren();
-
-      el.env.append(h("span", {
-        class: "chip ok", text: `Python ${env.python}`,
-        title: env.python,
-      }));
-
-      if (env.playwright) {
-        el.env.append(h("span", {
-          class: "chip ok",
-          text: `Playwright ${env.playwright_version || ""}`.trim(),
-          title: "用于抓取作品详情",
-        }));
-      } else {
-        el.env.append(h("span", {
-          class: "chip bad", text: "缺 Playwright",
-          title: "先运行：python -m pip install playwright",
-        }));
+      $("version").textContent = "v" + env.version;
+      const browser = /msedge/i.test(env.browser) ? "Edge" : "Chrome";
+      for (const [label, value] of [[browser, env.browser], ["FFmpeg", env.ffmpeg],
+                                    ["Playwright", env.playwright && (env.playwright_version || "就绪")]]) {
+        el.env.append(h("span", { class: value ? "ok" : "warn", text: label,
+          title: value || "未检测到 " + label }));
       }
-
-      if (env.ffmpeg) {
-        el.env.append(h("span", {
-          class: "chip ok", text: "ffmpeg 就绪", title: env.ffmpeg,
-        }));
-      } else {
-        el.env.append(h("span", {
-          class: "chip warn", text: "缺 ffmpeg",
-          title: "GIF / MP3 转换需要 ffmpeg，视频本身仍可下载",
-        }));
-      }
-
-      const browser = browserName(env.browser);
-      el.env.append(h("span", {
-        class: "chip",
-        text: browser ? `内核 ${browser}` : "内核 自带 Chromium",
-        title: env.browser || "使用 Playwright 自带 Chromium",
-      }));
-
-      if (env.out_dir) {
-        const base = env.out_dir.split(/[\\/]/).filter(Boolean).pop() || env.out_dir;
-        const chip = h("span", {
-          class: "chip", text: `输出 ${base}`, title: `${env.out_dir}（点击打开）`,
-          style: { cursor: "pointer" },
-          onclick: () => apiJson("/api/open", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: "{}",
-          }).catch((err) => toast(err.message, true)),
-        });
-        el.env.append(chip);
-      }
-    } catch (err) {
-      el.env.replaceChildren(h("span", { class: "chip bad", text: "环境检测失败", title: err.message }));
-    }
-    setConnChip(false, "连接中…");
+    } catch (_) { el.env.textContent = "环境检测失败"; }
   }
-
-  // ---------------------------------------------------------------- 启动
 
   function setupPickers() {
     const api = window.pywebview?.api;
@@ -1051,7 +1039,8 @@
           const path = await api[method](input.value.trim());
           if (path) {
             input.value = path;
-            collectOptions();
+            refreshOptions();
+            flushOptions();
           }
         } catch (err) {
           toast(err.message || "无法打开选择窗口", true);
@@ -1065,11 +1054,21 @@
   async function boot() {
     window.addEventListener("pywebviewready", setupPickers);
     setupPickers();
-    loadOptions();
+    await loadOptions();
+    refreshOptions();
+    const panel = document.querySelector(".options-card");
+    panel.addEventListener("input", optionsChanged);
+    panel.addEventListener("change", () => {
+      const opts = collectOptions();
+      el.optWidth.value = opts.width;
+      el.optFps.value = opts.fps;
+      refreshOptions();
+      flushOptions();
+    });
+    window.addEventListener("pagehide", () => { if (timer) flushOptions(); });
     refreshDetect();
 
     el.links.addEventListener("input", refreshDetect);
-    el.optCover.addEventListener("change", collectOptions);
 
     el.parseBtn.addEventListener("click", () => startJob());
     el.startBtn.addEventListener("click", () => startJob(false));
@@ -1099,7 +1098,8 @@
       }
     });
 
-    el.openOut.addEventListener("click", () => {
+    el.openOut.addEventListener("click", async () => {
+      await (timer ? flushOptions() : writes);
       apiJson("/api/open", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1119,11 +1119,17 @@
       }
     });
 
+    $("prev").onclick = () => navigate?.(-1);
+    $("next").onclick = () => navigate?.(1);
     el.modalClose.addEventListener("click", closePreview);
     el.modal.addEventListener("click", (event) => {
       if (event.target === el.modal) closePreview();
     });
     document.addEventListener("keydown", (event) => {
+      if (navigate && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+        event.preventDefault();
+        navigate(event.key === "ArrowLeft" ? -1 : 1);
+      }
       if (event.key === "Escape") {
         if (el.modal.classList.contains("show")) closePreview();
       }
