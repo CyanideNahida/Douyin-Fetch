@@ -8,7 +8,7 @@ FILES = (
     "dy_downloader.py", "webui.py",
     "webui/index.html", "webui/app.js", "webui/style.css",
     "README.md", "LICENSE", "requirements.txt",
-    "启动WebUI.bat", "抖音下载器.bat",
+    "desktop_app.py", "抖音下载器.bat",
 )
 
 

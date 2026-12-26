@@ -203,6 +203,7 @@ class Fetcher:
         self.playwright = playwright
         self.headless = headless
         self.preview_only = False
+        self.should_cancel = None
         self.log = log
         self.browser = None
         self.ctx = None
@@ -322,6 +323,7 @@ class Fetcher:
         diag = ""
 
         for attempt in range(1, tries + 1):
+            self._check_cancel()
             page = self._new_page()
             box = {}
 
@@ -345,6 +347,8 @@ class Fetcher:
                     self.log("[抓取] 还没等到作品数据，刷新一次…")
                     page.reload(wait_until="domcontentloaded", timeout=45000)
                     self._wait_detail(page, box, 10)
+            except Cancelled:
+                raise
             except Exception as exc:
                 last_err = exc
             finally:
@@ -355,6 +359,7 @@ class Fetcher:
                 except Exception:
                     pass
 
+            self._check_cancel()
             if "detail" in box:
                 return box["detail"]
 
@@ -370,10 +375,14 @@ class Fetcher:
             + extra
         )
 
-    @staticmethod
-    def _wait_detail(page, box, seconds):
+    def _check_cancel(self):
+        if self.should_cancel and self.should_cancel():
+            raise Cancelled("已取消")
+
+    def _wait_detail(self, page, box, seconds):
         deadline = time.time() + seconds
         while time.time() < deadline and "detail" not in box:
+            self._check_cancel()
             page.wait_for_timeout(250)
 
     @staticmethod
@@ -515,8 +524,9 @@ def ffmpeg_exe():
 
 def run_ffmpeg(args, should_cancel=None, log=log):
     exe = ffmpeg_exe()
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" and getattr(sys, "frozen", False) else 0
     proc = subprocess.Popen([exe, "-y", "-v", "error"] + args,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=flags)
     while proc.poll() is None:
         if should_cancel and should_cancel():
             proc.terminate()
@@ -524,6 +534,7 @@ def run_ffmpeg(args, should_cancel=None, log=log):
                 proc.wait(timeout=3)
             except Exception:
                 proc.kill()
+                proc.wait()
             raise Cancelled("已取消")
         time.sleep(0.2)
     if proc.returncode != 0:

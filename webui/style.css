@@ -845,3 +845,7 @@ body.dragging .input-card {
   font-size: 12px;
 }
 .preview-thumb:hover, .preview-grid div:has(:checked) .preview-thumb { border-color: var(--accent-2); }
+
+.field .path-picker { display: flex; align-items: stretch; gap: 8px; }
+.path-picker input { flex: 1; min-width: 0; }
+.path-picker .btn { flex: none; color: var(--accent-2); }

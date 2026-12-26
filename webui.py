@@ -33,13 +33,21 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-WEB_DIR = ROOT / "webui"
-DEFAULT_OUT = ROOT / "douyin_dl"
-VERSION = "1.0.1"
+import dy_downloader as dy
 
-sys.path.insert(0, str(ROOT))
-import dy_downloader as dy  # noqa: E402
+VERSION = "1.0.2"
+
+
+def app_paths():
+    if getattr(sys, "frozen", False):
+        root = Path(sys.executable).resolve().parent
+        resources = Path(sys._MEIPASS)
+    else:
+        root = resources = Path(__file__).resolve().parent
+    return root, resources / "webui", root / "douyin_dl"
+
+
+ROOT, WEB_DIR, DEFAULT_OUT = app_paths()
 
 
 def now():
@@ -218,6 +226,15 @@ class Runner:
 
     def shutdown(self):
         self.stopped = True
+        for job in STORE.list():
+            if job.status in ("running", "queued"):
+                job.cancel_event.set()
+        if self.thread:
+            self.thread.join()
+        else:
+            self._release_browser()
+
+    def _release_browser(self):
         self.close_fetcher()
         if self.pw:
             try:
@@ -247,17 +264,28 @@ class Runner:
 
     # ---------- 主循环 ----------
     def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.stopped = False
         self.thread = threading.Thread(target=self._loop, name="dy-worker", daemon=True)
         self.thread.start()
 
     def _loop(self):
+        # Playwright sync objects must be closed on the thread that created them.
+        try:
+            self._process_queue()
+        finally:
+            self._release_browser()
+
+    def _process_queue(self):
         while not self.stopped:
             try:
                 job = WORK_QUEUE.get(timeout=0.5)
             except queue.Empty:
                 continue
             try:
-                self.execute(job)
+                if not self.stopped:
+                    self.execute(job)
             except Exception as exc:
                 job.status = "error"
                 job.finished = now()
@@ -296,7 +324,7 @@ class Runner:
             cookies = None
 
         try:
-            fetcher = None if cached else self.get_fetcher(opts.show, cookies)
+            fetcher = None if cached else self.get_fetcher(not opts.show, cookies)
         except Exception as exc:
             job.status = "error"
             job.finished = now()
@@ -313,6 +341,7 @@ class Runner:
             log(f"--- 第 {idx + 1}/{total} 条 ---")
             if fetcher is not None:
                 fetcher.preview_only = job.kind == "parse" or opts.cover_only
+                fetcher.should_cancel = job.cancel_event.is_set
             downloader = dy.Downloader(
                 fetcher, out_dir, opts, log=log,
                 on_progress=lambda done, tot, label, i=idx: self._progress(
@@ -348,7 +377,7 @@ class Runner:
                    "Browser has been closed" in msg:
                     self.close_fetcher()
                     try:
-                        fetcher = None if cached else self.get_fetcher(opts.show, cookies)
+                        fetcher = None if cached else self.get_fetcher(not opts.show, cookies)
                     except Exception:
                         job.status = "error"
                         break
@@ -884,7 +913,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(b": connected\n\n")
             self.wfile.flush()
-            while True:
+            while not getattr(self.server, "closing", False):
                 events = BUS.wait(since, timeout=15.0)
                 if events:
                     for ev in events:
@@ -907,6 +936,27 @@ class Handler(BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------
 # 启动
 # --------------------------------------------------------------------------
+
+class EmbeddedServer(ThreadingHTTPServer):
+    closing = False
+
+    def shutdown(self):
+        self.closing = True
+        with BUS.cv:
+            BUS.cv.notify_all()
+        super().shutdown()
+        self.thread.join()
+
+
+def start_embedded_server(host="127.0.0.1", port=0):
+    if host != "127.0.0.1":
+        raise ValueError("Desktop server requires IPv4 loopback")
+    server = EmbeddedServer((host, port), Handler)
+    server.thread = threading.Thread(target=server.serve_forever, args=(0.1,),
+                                     name="dy-http", daemon=True)
+    server.thread.start()
+    return server, f"http://{host}:{server.server_port}"
+
 
 def pick_port(host, start, tries=20):
     for port in range(start, start + tries):

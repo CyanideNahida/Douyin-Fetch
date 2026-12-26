@@ -1,53 +1,14 @@
-<div align="center">
+# 抖音下载器 · Douyin Downloader
 
-# Douyin Downloader · 抖音本地下载器
+Windows 64 位桌面应用，支持视频、图集、实况动图、音频和高清封面。先预览再勾选，也可以直接批量保存。
 
-**先解析预览、按需勾选下载、全局防重命名的本地抖音媒体下载工具（WebUI + CLI）**
+## 快速开始
 
-支持无水印视频（MP4）、音频抽取（MP3）、高清图集（JPG/PNG）与实况动图（GIF / MP4）
+1. 下载 `DouyinDownloader-v1.0.2-win64.zip`，将整个压缩包解压到可写目录。请保留 `_internal` 及其内容。
+2. 双击 `DouyinDownloader/DouyinDownloader.exe`。无需安装 Python。窗口使用 Microsoft Edge WebView2 运行时，作品解析需要本机 Chrome。转 GIF、抽取 MP3 或将 WebP 转为 JPG 时还需将 `ffmpeg` 加入 PATH。
+3. 默认下载到 EXE 同级的 `douyin_dl`。点击「浏览」可选择输出文件夹或可选的 `cookies.txt` 文件。关闭窗口会停止服务并取消未完成的下载。
 
-[![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![WebUI](https://img.shields.io/badge/WebUI-Zero%20Framework-0F766E?style=flat-square)](#快速开始webui)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](./LICENSE)
-
-</div>
-
----
-
-## 核心特性
-
-| 特性 | 说明 |
-| :--- | :--- |
-| **先解析预览，再按需保存** | 默认先走「解析预览」，仅获取作品详情进内存，**零创建目录、零写盘**；通过受限本地代理直接在浏览器看图、播视频/动图，图集可逐张勾选后再落盘保存 |
-| **全局防重命名** | 作品目录与全部媒体文件统一采用 `作者_标题_作品ID末6位`（图集附加原序号 `_01` / `_02`），并提供 `unique_path` 冲突递增兜底（`_2` / `_3`），彻底告别满屏 `01.jpg` 撞名 |
-| **全形态链接识别** | 直接粘贴整段抖音分享文案、`v.douyin.com` 短链、`/video/`、`/note/`、带 `modal_id=` 的主页链接或纯 19 位作品 ID，一行一条自动提取 |
-| **极简本地架构** | WebUI 基于 Python 标准库内置 HTTP 服务（无 Flask/FastAPI 等后端依赖），解析层使用 Playwright 复用本机 Chrome，转码调用本地 `ffmpeg` |
-| **本地隐私安全** | 仅监听本机回环地址；预览代理严格绑定服务端已解析作品的媒体白名单并逐跳校验重定向，杜绝开放代理风险 |
-
----
-
-## 快速开始（WebUI）
-
-### 1. 安装依赖
-
-- **Python 3.9+**
-- **Playwright**（复用本机已安装的 Chrome / Edge，无需单独下载浏览器内核）：
-  ```powershell
-  python -m pip install -r requirements.txt
-  ```
-- **ffmpeg**：在系统 `PATH` 中可用（用于动图转 GIF、WebP 转 JPG 与视频抽 MP3）
-
-### 2. 启动界面
-
-Windows 直接双击 **`启动WebUI.bat`**，或命令行运行：
-
-```powershell
-python webui.py                      # 默认 http://127.0.0.1:8848，自动打开浏览器
-python webui.py --port 8849 --no-browser
-python webui.py --host 127.0.0.1
-```
-
-### 3. 使用流程
+## 使用流程
 
 1. **粘贴链接**：将分享文案、短链、作品链接或 19 位作品 ID 粘进输入框（支持多行批量）。
 2. **解析预览（推荐，`Ctrl + Enter`）**：
@@ -58,13 +19,21 @@ python webui.py --host 127.0.0.1
    - 多条链接解析完成后，也可一键点击 **「全部下载」**。
 3. **直接下载**：若无需挑选，点击 **「直接下载」** 跳过预览直接批量落盘。
 
-开启 **「保存封面图」** 后，下载视频或图集时会额外保存一张独立的 JPG 封面。默认关闭，完整下载时仅保留内部缩略图。点击已完成任务的封面可放大查看，再点「下载」可用作品专属文件名保存到浏览器下载目录。
+开启 **「保存封面图」** 后，下载视频或图集时会额外保存一张独立的 JPG 封面。默认关闭，完整下载时仅保留内部缩略图。点击已完成任务的封面可放大查看，再点「下载」可用作品专属文件名保存到下载目录。
 
 优先使用原始封面，其次使用视频封面、作品封面，最后回退到图集首张原图。WebP 等格式转 JPG 需要 ffmpeg。
 
-> 选项（保存封面图、MP3、GIF、保留 MP4、输出目录等）自动保存在浏览器 `localStorage` 中；任务队列驻留于服务端内存，重启服务后清空，已保存的文件不受影响。
+设置和任务列表仅在当前会话内保留。已保存的文件不受影响。
 
----
+## 从源码运行
+
+在 Windows 64 位 Python 3.12 环境中进入项目目录运行以下命令。
+
+```powershell
+python -m pip install -r requirements.txt
+python desktop_app.py
+python desktop_app.py --smoke-test
+```
 
 ## 命令行用法（CLI）
 
@@ -123,19 +92,24 @@ python dy_downloader.py                         # 交互模式，粘一条回车
 
 ## 测试与发行打包
 
-```powershell
-# 运行离线单元测试（无需联网与真实浏览器）
-python -m unittest discover -s tests -v
+在 Git 仓库根目录运行以下命令。
 
-# 构建干净发行包（输出 dist/douyin-downloader-v<version>.zip）
+```powershell
+python -m unittest discover -s tests -v
+python -m pip install pyinstaller
+python scripts/build_exe.py
 python scripts/package.py
 ```
 
-发行包仅收录运行代码、WebUI 静态资源、文档、许可证、依赖清单与 Windows 启动脚本，不包含缓存、测试或本地下载产物。
+桌面包和源码包均生成在 `dist/`，版本取自 `webui.py` 中的 `VERSION`。桌面包包含程序、运行库、说明及许可证。源码包包含桌面与命令行运行文件。打包时请先退出运行中的程序。
 
----
+使用以下命令捕获无控制台程序的自检 JSON 和退出状态。
+
+```powershell
+python -c "import subprocess; p=subprocess.run([r'dist\DouyinDownloader\DouyinDownloader.exe','--smoke-test'],capture_output=True); print(p.stdout.decode()); raise SystemExit(p.returncode)"
+```
 
 ## 免责声明与许可
 
-- 本工具仅限本机个人学习与合法备份使用，请勿将 WebUI 暴露至公网，妥善保管个人 `cookies.txt` 与元数据文件，仅下载你有权保存的内容。
+- 本工具仅限本机个人学习与合法备份使用，妥善保管个人 `cookies.txt` 与元数据文件，仅下载你有权保存的内容。
 - 本项目基于 [MIT License](./LICENSE) 开源。

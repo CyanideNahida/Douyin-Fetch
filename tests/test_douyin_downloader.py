@@ -1,6 +1,9 @@
 import io
 import json
 import queue
+import subprocess
+import sys
+from types import SimpleNamespace
 import tempfile
 import threading
 import unittest
@@ -10,6 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import quote, urlencode
 
+import desktop_app as desktop
 import dy_downloader as dy
 import webui as web
 from scripts.package import package
@@ -201,7 +205,101 @@ class Files(OfflineTest):
             self.assertCountEqual(archive.namelist(), [
                 "dy_downloader.py", "webui.py", "webui/index.html", "webui/style.css",
                 "webui/app.js", "LICENSE", "README.md", "requirements.txt",
-                "启动WebUI.bat", "抖音下载器.bat"])
+                "desktop_app.py", "抖音下载器.bat"])
+
+
+class Desktop(unittest.TestCase):
+    def test_frozen_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp).resolve()
+            bundle = app / "_internal"
+            with patch.object(sys, "executable", str(app / "DouyinDownloader.exe")), \
+                    patch.object(sys, "frozen", True, create=True), \
+                    patch.object(sys, "_MEIPASS", str(bundle), create=True):
+                self.assertEqual(web.app_paths(), (app, bundle / "webui", app / "douyin_dl"))
+
+    def test_embedded_server(self):
+        with patch.object(web.webbrowser, "open") as browser:
+            server, url = web.start_embedded_server()
+            try:
+                self.assertEqual(url, f"http://127.0.0.1:{server.server_port}")
+                self.assertTrue(server.thread.daemon)
+                conn = HTTPConnection(*server.server_address, timeout=5)
+                conn.request("GET", "/static/app.js")
+                self.assertIn(b"pick_output_dir", conn.getresponse().read())
+                conn.close()
+                browser.assert_not_called()
+            finally:
+                server.shutdown()
+                server.server_close()
+            self.assertFalse(server.thread.is_alive())
+
+    def test_smoke(self):
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(desktop.main(["--smoke-test"]), 0)
+        data = json.loads(stdout.getvalue())
+        self.assertTrue(data["ok"] and data["webview"] and data["playwright"])
+        self.assertEqual(data["version"], web.VERSION)
+        self.assertEqual((data["html"], data["env"]), (200, 200))
+        self.assertFalse(web.RUNNER.thread.is_alive())
+
+    def test_picker_dialogs(self):
+        bridge = desktop.DesktopBridge()
+        bridge._window = Mock()
+        dialog = bridge._window.create_file_dialog
+        selected = web.ROOT / "cookies.txt"
+        dialog.side_effect = [(str(web.ROOT),), (str(selected),), None]
+        modern = SimpleNamespace(FileDialog=SimpleNamespace(FOLDER=20, OPEN=10))
+        with patch.dict(sys.modules, {"webview": modern}):
+            self.assertEqual(bridge.pick_output_dir(str(web.ROOT)), str(web.ROOT))
+            dialog.assert_called_with(20, directory=str(web.ROOT))
+            self.assertEqual(bridge.pick_cookies_file(str(selected)), str(selected))
+            dialog.assert_called_with(10, directory=str(web.ROOT), file_types=("Cookies (*.txt)",))
+        with patch.dict(sys.modules, {"webview": SimpleNamespace(FOLDER_DIALOG=5)}):
+            self.assertEqual(bridge.pick_output_dir(), "")
+            self.assertEqual(dialog.call_args.args[0], 5)
+
+    def test_no_ffmpeg_console(self):
+        with patch.object(sys, "frozen", True, create=True), patch.object(sys, "platform", "win32"), \
+                patch.object(subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+                patch.object(dy, "ffmpeg_exe", return_value="ffmpeg"), patch.object(subprocess, "Popen") as popen:
+            popen.return_value.poll.return_value = 0
+            popen.return_value.returncode = 0
+            dy.run_ffmpeg(["-version"])
+            self.assertEqual(popen.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+    def test_window_lifecycle(self):
+        view = Mock(settings={})
+        with patch.dict(sys.modules, {"webview": view}), patch.object(web.webbrowser, "open") as browser:
+            self.assertEqual(desktop.main([]), 0)
+            browser.assert_not_called()
+        title, url = view.create_window.call_args.args
+        self.assertEqual(title, f"抖音下载器 v{web.VERSION}")
+        self.assertTrue(url.startswith("http://127.0.0.1:"))
+        opts = view.create_window.call_args.kwargs
+        self.assertEqual((opts["width"], opts["height"], opts["min_size"]), (1120, 780, (860, 620)))
+        self.assertIsInstance(opts["js_api"], desktop.DesktopBridge)
+        self.assertTrue(view.settings["ALLOW_DOWNLOADS"])
+        view.start.assert_called_once_with(gui="edgechromium")
+        self.assertFalse(web.RUNNER.thread.is_alive())
+
+    def test_cancel_during_detail_wait(self):
+        fetcher = dy.Fetcher.__new__(dy.Fetcher)
+        fetcher.should_cancel = lambda: True
+        page = Mock()
+        with self.assertRaises(dy.Cancelled):
+            fetcher._wait_detail(page, {}, 1)
+        page.wait_for_timeout.assert_not_called()
+
+    def test_worker_owns_browser_shutdown(self):
+        runner = web.Runner()
+        closed = []
+        runner.pw = Mock()
+        runner.pw.stop.side_effect = lambda: closed.append(threading.current_thread())
+        runner.start()
+        runner.shutdown()
+        self.assertEqual(closed, [runner.thread])
+        self.assertFalse(runner.thread.is_alive())
 
 
 class Endpoints(OfflineTest):

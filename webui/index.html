@@ -28,7 +28,7 @@
     </span>
     <div class="brand-text">
       <h1>抖音下载器</h1>
-      <p>视频 · 图文 · 动图 · 音频</p>
+      <p>桌面版 · 视频 · 图文 · 动图 · 音频</p>
     </div>
   </div>
   <div class="env" id="env"></div>
@@ -56,7 +56,7 @@
     </div>
 
     <div class="card options-card">
-      <div class="card-head"><h2>选项</h2><span class="hint">会记住上次的选择</span></div>
+      <div class="card-head"><h2>选项</h2><span class="hint">本次会话有效</span></div>
       <div class="switches">
         <label class="switch">
           <input type="checkbox" id="optAudio">
@@ -81,7 +81,7 @@
         <label class="switch">
           <input type="checkbox" id="optShow">
           <span class="track"><i></i></span>
-          <span class="switch-label">显示浏览器窗口</span>
+          <span class="switch-label">显示解析窗口</span>
         </label>
       </div>
       <div class="mini-grid">
@@ -94,14 +94,20 @@
           <input type="number" id="optFps" min="5" max="30" step="1" value="12">
         </label>
       </div>
-      <label class="field">
+      <div class="field">
         <span>输出目录</span>
-        <input type="text" id="outDir" spellcheck="false" placeholder="douyin_dl">
-      </label>
-      <label class="field">
+        <span class="path-picker">
+          <input type="text" id="outDir" spellcheck="false" placeholder="douyin_dl">
+          <button type="button" class="btn small" id="pickOutBtn" hidden>浏览</button>
+        </span>
+      </div>
+      <div class="field">
         <span>cookies.txt（可选，下登录可见内容用）</span>
-        <input type="text" id="cookies" spellcheck="false" placeholder="留空即可">
-      </label>
+        <span class="path-picker">
+          <input type="text" id="cookies" spellcheck="false" placeholder="留空即可">
+          <button type="button" class="btn small" id="pickCookiesBtn" hidden>浏览</button>
+        </span>
+      </div>
     </div>
   </section>
 

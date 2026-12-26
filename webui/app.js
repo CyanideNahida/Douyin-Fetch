@@ -1,4 +1,4 @@
-/* 抖音下载器 WebUI — 前端逻辑（无依赖） */
+/* 抖音下载器桌面版 — 前端逻辑（无依赖） */
 (() => {
   "use strict";
 
@@ -1036,7 +1036,35 @@
 
   // ---------------------------------------------------------------- 启动
 
+  function setupPickers() {
+    const api = window.pywebview?.api;
+    for (const [id, input, method] of [
+      ["pickOutBtn", el.outDir, "pick_output_dir"],
+      ["pickCookiesBtn", el.cookies, "pick_cookies_file"],
+    ]) {
+      if (typeof api?.[method] !== "function") continue;
+      const button = $(id);
+      button.hidden = false;
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const path = await api[method](input.value.trim());
+          if (path) {
+            input.value = path;
+            collectOptions();
+          }
+        } catch (err) {
+          toast(err.message || "无法打开选择窗口", true);
+        } finally {
+          button.disabled = false;
+        }
+      };
+    }
+  }
+
   async function boot() {
+    window.addEventListener("pywebviewready", setupPickers);
+    setupPickers();
     loadOptions();
     refreshDetect();
 
@@ -1066,7 +1094,7 @@
         refreshDetect();
         toast("已从剪贴板粘贴");
       } catch (_) {
-        toast("浏览器不让读剪贴板，点一下输入框按 Ctrl+V 吧", true);
+        toast("无法读取剪贴板，点一下输入框按 Ctrl+V 吧", true);
         el.links.focus();
       }
     });
