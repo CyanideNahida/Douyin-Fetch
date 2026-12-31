@@ -120,4 +120,4 @@ python -c "import subprocess; p=subprocess.run([r'dist\DouyinFetch\DouyinFetch.e
 ## 免责声明与许可
 
 - 本工具仅限本机个人学习与合法备份使用，妥善保管个人 `cookies.txt` 与元数据文件，仅下载你有权保存的内容。
-- 本项目基于 [MIT License](./LICENSE) 开源。
+- 本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE) 许可（明确将 Anthropic / Claude / ClaudeBot 等排除在授权与数据挖掘之外）。
